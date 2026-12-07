@@ -166,4 +166,16 @@ pub struct Experience {
     /// Exact independently published Bundle versions used by this Experience.
     #[serde(default)]
     pub bundle_references: Vec<crate::BundleReference>,
+    /// Reason for the latest explicit lifecycle transition; absent at initial admission.
+    #[serde(default)]
+    pub lifecycle_reason: Option<String>,
+    /// Bounded meaningful changes, oldest first; routine wording edits add no record.
+    #[serde(default)]
+    pub revisions: Vec<crate::RevisionRecord>,
+    /// Limited pre-change states, oldest first, for inspection and deliberate recovery.
+    #[serde(default)]
+    pub stable_snapshots: Vec<crate::StableSnapshot>,
+    /// Explicit source and rationale when distinct knowledge was split from another Experience.
+    #[serde(default)]
+    pub split_origin: Option<crate::SplitOrigin>,
 }

@@ -41,7 +41,7 @@ fn deletion_reports_shared_references_and_only_removes_an_unreferenced_version()
         workspace
             .delete_bundle_version(&published.reference)
             .unwrap(),
-        BundleDeletion::Referenced(expected)
+        BundleDeletion::Referenced(expected.clone())
     );
     assert_eq!(
         workspace.read_bundle(&published.reference).unwrap(),
@@ -49,6 +49,29 @@ fn deletion_reports_shared_references_and_only_removes_an_unreferenced_version()
     );
     workspace.set_bundle_references(left.id, vec![]).unwrap();
     workspace.set_bundle_references(right.id, vec![]).unwrap();
+    assert_eq!(
+        workspace
+            .delete_bundle_version(&published.reference)
+            .unwrap(),
+        BundleDeletion::Referenced(expected)
+    );
+    // Releasing current pins is insufficient while recoverable history still uses them.
+    // With no Feedback or traces, deletion becomes possible once bounded history expires.
+    for id in [left.id, right.id] {
+        for revision in 0..daedamnesis::MAX_REVISION_RECORDS {
+            workspace
+                .update_content(
+                    id,
+                    format!("Updated import guidance {revision}"),
+                    Some(daedamnesis::RevisionContext {
+                        reason: "Corrected import inspection workflow".into(),
+                        triggering_feedback: None,
+                        summary: "Updated current method".into(),
+                    }),
+                )
+                .unwrap();
+        }
+    }
     assert_eq!(
         workspace
             .delete_bundle_version(&published.reference)
