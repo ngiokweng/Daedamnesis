@@ -14,6 +14,7 @@ mod interchange;
 mod maintenance;
 mod replay;
 mod retrieval;
+mod state;
 
 pub use bundle::*;
 pub use conflict::*;
@@ -23,6 +24,7 @@ pub use identity::*;
 pub use maintenance::*;
 pub use replay::IdentifiedOutcome;
 pub use retrieval::*;
+pub use state::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
 ///
@@ -127,6 +129,11 @@ impl WorkspaceSession {
         // allow retrieval to silently rank an Experience using its previous Applicability.
         let pending =
             atomic_json::PreparedJson::prepare(&self.experience_path(experience.id), experience)?;
+        // Invalidate before publication so an interrupted legacy write cannot leave a
+        // token authorizing edits against content that has already changed.
+        if self.read(experience.id)?.as_ref() != Some(experience) {
+            self.rotate_state_token(experience.id)?;
+        }
         let directory = self.experiences.parent().unwrap().join("retrieval-index");
         fs::create_dir_all(&directory)?;
         fs::File::create(directory.join(format!("{}.dirty", experience.id)))?.sync_all()?;
