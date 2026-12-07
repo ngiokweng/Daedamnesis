@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_json::{self, Publication};
 use crate::replay::{MutationEffect, PreparedMutation};
 use crate::{
-    Experience, ExperienceId, IdentifiedOutcome, LifecycleState, RevisionContext, RevisionId,
-    Workspace, WorkspaceSession,
+    BundleReference, Experience, ExperienceId, IdentifiedOutcome, LifecycleState, RevisionContext,
+    RevisionId, Workspace, WorkspaceSession,
 };
 
 /// Opaque workspace-local generation; callers must copy it from a current read.
@@ -32,6 +32,31 @@ pub struct CurrentExperience {
 }
 
 impl Workspace {
+    /// Replaces exact Bundle pins once using the current read's token and revision context.
+    /// All references are validated before publication; identical retries return the original
+    /// record and token even after later maintenance. Stale new requests fail with `WouldBlock`.
+    pub fn set_bundle_references_identified(
+        &self,
+        request_id: &str,
+        id: ExperienceId,
+        expected_state: ExperienceStateToken,
+        references: Vec<BundleReference>,
+        context: RevisionContext,
+    ) -> io::Result<IdentifiedOutcome<CurrentExperience>> {
+        let session = self.session()?;
+        session.identified(
+            request_id,
+            "set-bundle-references/v1",
+            &(&id, &expected_state, &references, &context),
+            || {
+                let previous = session.require_current(id, &expected_state)?;
+                let experience =
+                    session.prepare_bundle_references(id, references.clone(), context.clone())?;
+                session.prepare_experience_change(previous, experience)
+            },
+        )
+    }
+
     /// Restores a retained snapshot once against the current read's state token.
     /// Retained Bundle pins are validated and recovery creates a new bounded Revision Record.
     pub fn recover_snapshot_identified(

@@ -110,6 +110,17 @@ impl WorkspaceSession {
     pub(crate) fn set_bundle_references_with_revision(
         &self,
         id: ExperienceId,
+        references: Vec<BundleReference>,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        let experience = self.prepare_bundle_references(id, references, context)?;
+        self.persist_experience(&experience, false)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_bundle_references(
+        &self,
+        id: ExperienceId,
         mut references: Vec<BundleReference>,
         context: RevisionContext,
     ) -> io::Result<Experience> {
@@ -132,7 +143,6 @@ impl WorkspaceSession {
             context,
             category,
         );
-        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 

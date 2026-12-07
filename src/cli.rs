@@ -4,6 +4,7 @@ mod applicability;
 mod feedback;
 mod historical;
 mod interchange;
+mod pins;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -42,6 +43,7 @@ enum Operation {
     Feedback(feedback::Command),
     Applicability(applicability::Command),
     UpdateContent(ContentUpdateInput),
+    SetBundlePins(pins::Input),
 }
 
 #[derive(Deserialize)]
@@ -138,6 +140,7 @@ impl Request {
             ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
+            (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
             (Some("open"), 1) => Operation::Open,
             (Some("export"), 1) => Operation::Export,
             (Some("import"), 1) => Operation::Import(
@@ -177,7 +180,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
                 ));
             }
         };
@@ -217,6 +220,7 @@ impl Request {
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
             Operation::FullRead(input) => input.execute(&workspace),
+            Operation::SetBundlePins(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
                 let outcome = workspace
@@ -363,6 +367,7 @@ fn help() -> Value {
     feedback::extend_help(&mut help);
     interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
+    pins::extend_help(&mut help);
     help
 }
 
