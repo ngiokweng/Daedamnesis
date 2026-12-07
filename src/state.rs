@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_json::{self, Publication};
 use crate::replay::{MutationEffect, PreparedMutation};
 use crate::{
-    Experience, ExperienceId, IdentifiedOutcome, RevisionContext, Workspace, WorkspaceSession,
+    Experience, ExperienceId, IdentifiedOutcome, LifecycleState, RevisionContext, RevisionId,
+    Workspace, WorkspaceSession,
 };
 
 /// Opaque workspace-local generation; callers must copy it from a current read.
@@ -31,6 +32,54 @@ pub struct CurrentExperience {
 }
 
 impl Workspace {
+    /// Restores a retained snapshot once against the current read's state token.
+    /// Retained Bundle pins are validated and recovery creates a new bounded Revision Record.
+    pub fn recover_snapshot_identified(
+        &self,
+        request_id: &str,
+        id: ExperienceId,
+        expected_state: ExperienceStateToken,
+        snapshot_id: RevisionId,
+        context: RevisionContext,
+    ) -> io::Result<IdentifiedOutcome<CurrentExperience>> {
+        let session = self.session()?;
+        session.identified(
+            request_id,
+            "recover-snapshot/v1",
+            &(&id, &expected_state, &snapshot_id, &context),
+            || {
+                let previous = session.require_current(id, &expected_state)?;
+                let experience =
+                    session.prepare_snapshot_recovery(id, snapshot_id, context.clone())?;
+                session.prepare_experience_change(previous, experience)
+            },
+        )
+    }
+
+    /// Changes lifecycle once with a required reason and the current read's state token.
+    /// Identical retries return the original result even after subsequent maintenance.
+    pub fn transition_lifecycle_identified(
+        &self,
+        request_id: &str,
+        id: ExperienceId,
+        expected_state: ExperienceStateToken,
+        target: LifecycleState,
+        context: RevisionContext,
+    ) -> io::Result<IdentifiedOutcome<CurrentExperience>> {
+        let session = self.session()?;
+        session.identified(
+            request_id,
+            "lifecycle/v1",
+            &(&id, &expected_state, &target, &context),
+            || {
+                let previous = session.require_current(id, &expected_state)?;
+                let experience =
+                    session.prepare_lifecycle_transition(id, target, context.clone())?;
+                session.prepare_experience_change(previous, experience)
+            },
+        )
+    }
+
     /// Reads current content and a workspace-local precondition under one lock; unknown IDs return None.
     pub fn read_current(&self, id: ExperienceId) -> io::Result<Option<CurrentExperience>> {
         self.session()?.read_current(id)
