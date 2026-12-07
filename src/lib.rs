@@ -4,13 +4,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod bundle;
 mod experience;
 mod retrieval;
 
+pub use bundle::*;
 pub use experience::*;
 pub use retrieval::*;
 
-/// Opens a local store for reviewed Experiences.
+/// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
 pub struct Workspace {
     experiences: PathBuf,
 }
@@ -71,6 +73,7 @@ impl Workspace {
             lifecycle: LifecycleState::Active,
             tags: draft.tags,
             review_source,
+            bundle_references: Vec::new(),
         };
 
         // A reader must only see a complete record, even if the write is interrupted.
