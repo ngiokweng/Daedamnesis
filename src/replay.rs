@@ -1,6 +1,7 @@
 //! Durable identified mutation decisions and recovery under the Workspace session lock.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +20,24 @@ pub struct IdentifiedOutcome<T> {
     /// True when the identifier already had the same committed operation and input.
     pub replayed: bool,
 }
+
+/// A request identifier was reused with a different operation or payload.
+///
+/// Identified mutations return this cause inside an [`io::Error`] with
+/// [`io::ErrorKind::AlreadyExists`]. Inspect [`io::Error::get_ref`] to distinguish
+/// request conflicts from other records that already exist without parsing messages.
+#[derive(Debug)]
+pub struct RequestConflict;
+
+impl fmt::Display for RequestConflict {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "request_id already identifies a different operation or payload; use a new identifier",
+        )
+    }
+}
+
+impl std::error::Error for RequestConflict {}
 
 /// Exact authoritative actions, prepared without publishing any mutation.
 /// Replacements and removals roll forward only while the workspace lock excludes later writes.
@@ -108,7 +127,7 @@ impl WorkspaceSession {
             if decision.operation != operation || decision.input != input {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "request_id already identifies a different operation or payload; use a new identifier",
+                    RequestConflict,
                 ));
             }
             return Ok(IdentifiedOutcome {

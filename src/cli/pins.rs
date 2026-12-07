@@ -36,20 +36,7 @@ impl Input {
                 self.references.clone(),
                 self.context.clone(),
             )
-            .map_err(|error| {
-                let (code, exit) = match error.kind() {
-                    io::ErrorKind::WouldBlock => ("stale_state", 6),
-                    io::ErrorKind::AlreadyExists => ("request_conflict", 5),
-                    io::ErrorKind::NotFound => ("not_found", 3),
-                    io::ErrorKind::InvalidInput => ("invalid_input", 2),
-                    _ => ("persistence_error", 1),
-                };
-                CliError {
-                    code,
-                    exit,
-                    message: error.to_string(),
-                }
-            })?;
+            .map_err(CliError::mutation)?;
         Ok(json!({"experience": outcome.value.experience,
             "state_token": outcome.value.state_token, "replayed": outcome.replayed}))
     }

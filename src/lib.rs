@@ -26,7 +26,7 @@ pub use feedback::*;
 pub use historical::*;
 pub use identity::*;
 pub use maintenance::*;
-pub use replay::IdentifiedOutcome;
+pub use replay::{IdentifiedOutcome, RequestConflict};
 pub use retrieval::*;
 pub use state::*;
 

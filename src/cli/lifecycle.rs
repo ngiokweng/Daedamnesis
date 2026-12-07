@@ -51,21 +51,6 @@ pub(super) struct RecoveryInput {
     revision: RevisionContext,
 }
 
-fn failure(error: io::Error) -> CliError {
-    let (code, exit) = match error.kind() {
-        io::ErrorKind::WouldBlock => ("stale_state", 6),
-        io::ErrorKind::AlreadyExists => ("request_conflict", 5),
-        io::ErrorKind::NotFound => ("not_found", 3),
-        io::ErrorKind::InvalidInput => ("invalid_input", 2),
-        _ => ("persistence_error", 1),
-    };
-    CliError {
-        code,
-        exit,
-        message: error.to_string(),
-    }
-}
-
 fn input<T: DeserializeOwned>(command: &str) -> Result<T, CliError> {
     serde_json::from_reader(io::stdin().lock())
         .map_err(|error| CliError::invalid(format!("{command} requires JSON on stdin: {error}")))
@@ -104,7 +89,7 @@ impl Operation {
                         input.target,
                         input.revision.clone(),
                     )
-                    .map_err(failure)?;
+                    .map_err(CliError::mutation)?;
                 Ok(json!({"experience": outcome.value.experience,
                     "state_token": outcome.value.state_token, "replayed": outcome.replayed}))
             }
@@ -117,25 +102,25 @@ impl Operation {
                         input.snapshot_id,
                         input.revision.clone(),
                     )
-                    .map_err(failure)?;
+                    .map_err(CliError::mutation)?;
                 Ok(json!({"experience": outcome.value.experience,
                     "state_token": outcome.value.state_token, "replayed": outcome.replayed}))
             }
             Self::History(input) => Ok(json!(
                 workspace
                     .inspect_history(input.experience_id)
-                    .map_err(failure)?
+                    .map_err(CliError::mutation)?
             )),
             Self::Revision(input) => Ok(json!(
                 workspace
                     .inspect_revision(input.experience_id, input.revision_id)
-                    .map_err(failure)?
+                    .map_err(CliError::mutation)?
                     .ok_or_else(|| unavailable("Revision Record"))?
             )),
             Self::Snapshot(input) => Ok(json!(
                 workspace
                     .inspect_snapshot(input.experience_id, input.revision_id)
-                    .map_err(failure)?
+                    .map_err(CliError::mutation)?
                     .ok_or_else(|| unavailable("Snapshot"))?
             )),
         }

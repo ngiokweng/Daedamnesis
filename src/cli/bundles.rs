@@ -2,7 +2,9 @@
 
 use std::io;
 
-use daedamnesis::{BundleDraft, BundleId, BundleReference, IdentifiedOutcome, Workspace};
+use daedamnesis::{
+    BundleDraft, BundleId, BundleReference, IdentifiedOutcome, RequestConflict, Workspace,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,7 +73,11 @@ fn failure(error: io::Error) -> CliError {
     let (code, exit) = match error.kind() {
         io::ErrorKind::InvalidInput => ("invalid_input", 2),
         io::ErrorKind::NotFound => ("not_found", 3),
-        io::ErrorKind::AlreadyExists if error.to_string().starts_with("request_id") => {
+        io::ErrorKind::AlreadyExists
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<RequestConflict>()) =>
+        {
             ("request_conflict", 5)
         }
         io::ErrorKind::AlreadyExists => ("already_exists", 7),
