@@ -36,7 +36,8 @@ pub struct EnvironmentRequirement {
 }
 
 /// Metadata to publish as a new immutable Bundle version.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BundleDraft {
     /// Human-readable package name.
     pub name: String,
@@ -66,7 +67,8 @@ pub struct BundleVersion {
 }
 
 /// Outcome of attempting to remove a published Bundle version.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "experience_ids", rename_all = "snake_case")]
 pub enum BundleDeletion {
     /// The unreferenced version was removed.
     Deleted,
@@ -77,6 +79,90 @@ pub enum BundleDeletion {
 }
 
 impl WorkspaceSession {
+    fn prepare_bundle_publication(
+        &self,
+        id: BundleId,
+        draft: BundleDraft,
+        create: bool,
+    ) -> io::Result<crate::replay::PreparedMutation<BundleVersion>> {
+        use crate::replay::{MutationEffect, PreparedMutation};
+        validate_draft(&draft)?;
+        if !create && !self.bundles_path().join(id.to_string()).is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown Bundle identity",
+            ));
+        }
+        let reference = BundleReference {
+            id,
+            version: draft.version,
+        };
+        if self.read_bundle(&reference)?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Bundle version already published",
+            ));
+        }
+        let value = BundleVersion {
+            reference,
+            name: draft.name,
+            usage_contract: draft.usage_contract,
+            environment: draft.environment,
+            compatibility: draft.compatibility,
+        };
+        let mut effects = Vec::new();
+        if create {
+            effects.push(MutationEffect::CreateDirectory {
+                path: PathBuf::from("bundles").join(id.to_string()),
+            });
+        }
+        effects.push(MutationEffect::Create {
+            path: PathBuf::from("bundles").join(format!("{}.json", storage_key(&value.reference))),
+            value: serde_json::to_value(&value)?,
+        });
+        Ok(PreparedMutation {
+            value,
+            effects,
+            dirty: vec![],
+        })
+    }
+
+    fn prepare_bundle_deletion(
+        &self,
+        reference: &BundleReference,
+    ) -> io::Result<crate::replay::PreparedMutation<BundleDeletion>> {
+        use crate::replay::{MutationEffect, PreparedMutation};
+        let mut effects = Vec::new();
+        let value = if self.read_bundle(reference)?.is_none() {
+            BundleDeletion::NotFound
+        } else {
+            let users = self.bundle_reference_users(reference)?;
+            if users.is_empty() {
+                effects.push(MutationEffect::Remove {
+                    path: PathBuf::from("bundles").join(format!("{}.json", storage_key(reference))),
+                });
+                if let Some(path) = self.legacy_bundle_path(reference)?
+                    && read_version(&path, reference, true)?.is_some()
+                {
+                    effects.push(MutationEffect::Remove {
+                        path: path
+                            .strip_prefix(self.experiences.parent().unwrap())
+                            .map_err(io::Error::other)?
+                            .to_path_buf(),
+                    });
+                }
+                BundleDeletion::Deleted
+            } else {
+                BundleDeletion::Referenced(users)
+            }
+        };
+        Ok(PreparedMutation {
+            value,
+            effects,
+            dirty: vec![],
+        })
+    }
+
     pub(crate) fn create_bundle(&self, draft: BundleDraft) -> io::Result<BundleVersion> {
         validate_draft(&draft)?;
         let id = BundleId::new_v4();
@@ -414,6 +500,49 @@ pub(crate) fn validate_draft(draft: &BundleDraft) -> io::Result<()> {
 }
 
 impl crate::Workspace {
+    /// Creates an independent identity and first version once for an exact request identifier.
+    /// Identical retries return the original metadata, including after deletion; changed input
+    /// or another operation with that identifier fails with `AlreadyExists`.
+    pub fn create_bundle_identified(
+        &self,
+        request_id: &str,
+        draft: BundleDraft,
+    ) -> io::Result<crate::IdentifiedOutcome<BundleVersion>> {
+        let session = self.session()?;
+        session.identified(request_id, "bundle/create/v1", &draft, || {
+            session.prepare_bundle_publication(BundleId::new_v4(), draft.clone(), true)
+        })
+    }
+
+    /// Publishes an immutable exact version once, returning its original result on retry.
+    /// Unknown identities fail with `NotFound`; published versions and request conflicts
+    /// fail with `AlreadyExists`. A retry never recreates a subsequently deleted version.
+    pub fn publish_bundle_version_identified(
+        &self,
+        request_id: &str,
+        id: BundleId,
+        draft: BundleDraft,
+    ) -> io::Result<crate::IdentifiedOutcome<BundleVersion>> {
+        let session = self.session()?;
+        session.identified(request_id, "bundle/publish/v1", &(id, &draft), || {
+            session.prepare_bundle_publication(id, draft.clone(), false)
+        })
+    }
+
+    /// Removes an unreferenced version once, retaining the original guarded outcome on retry.
+    /// Protection includes current knowledge, retained history, Feedback and Retrieval Traces.
+    /// A committed retry never deletes a version subsequently republished at the same reference.
+    pub fn delete_bundle_version_identified(
+        &self,
+        request_id: &str,
+        reference: &BundleReference,
+    ) -> io::Result<crate::IdentifiedOutcome<BundleDeletion>> {
+        let session = self.session()?;
+        session.identified(request_id, "bundle/delete/v1", reference, || {
+            session.prepare_bundle_deletion(reference)
+        })
+    }
+
     /// Creates an independent Bundle identity and publishes its first version from `draft`.
     pub fn create_bundle(&self, draft: BundleDraft) -> io::Result<BundleVersion> {
         self.session()?.create_bundle(draft)
