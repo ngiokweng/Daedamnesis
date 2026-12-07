@@ -1,0 +1,209 @@
+//! Command parsing and JSON adaptation for the Workspace application service.
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use daedamnesis::{
+    AnalysisDomain, AnalysisStage, ArtifactFormat, ExperienceId, Platform, ReviewSource, Toolchain,
+    Workspace,
+};
+use serde_json::{Value, json};
+
+struct Request {
+    path: PathBuf,
+    operation: Operation,
+}
+
+enum Operation {
+    Help,
+    Initialize,
+    Open,
+    Read(ExperienceId),
+}
+
+struct CliError {
+    code: &'static str,
+    message: String,
+    exit: u8,
+}
+
+impl CliError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_input",
+            message: message.into(),
+            exit: 2,
+        }
+    }
+}
+
+impl Request {
+    fn parse(arguments: Vec<OsString>) -> Result<Self, CliError> {
+        let mut path = None;
+        let mut positional = Vec::new();
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
+            if argument == "--workspace" {
+                if path.is_some() {
+                    return Err(CliError::invalid("--workspace may be supplied only once"));
+                }
+                path = Some(
+                    arguments
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| CliError::invalid("--workspace requires a nonempty path"))?,
+                );
+            } else {
+                positional.push(argument);
+            }
+        }
+        let command = positional.first().and_then(|value| value.to_str());
+        let operation = match (command, positional.len()) {
+            (Some("help" | "--help" | "-h"), 1) => Operation::Help,
+            (Some("init"), 1) => Operation::Initialize,
+            (Some("open"), 1) => Operation::Open,
+            (Some("read"), 2) => {
+                let id = positional[1]
+                    .to_str()
+                    .and_then(|value| ExperienceId::parse_str(value).ok())
+                    .ok_or_else(|| CliError::invalid("read requires a valid Experience UUID"))?;
+                Operation::Read(id)
+            }
+            _ => {
+                return Err(CliError::invalid(
+                    "expected init, open, or read EXPERIENCE_ID; use --help for command details",
+                ));
+            }
+        };
+        let path = match path {
+            Some(path) => PathBuf::from(path),
+            None => default_workspace()?,
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map_err(|error| CliError::invalid(error.to_string()))?
+                .join(path)
+        };
+        Ok(Self { path, operation })
+    }
+
+    fn execute(&self) -> Result<Value, CliError> {
+        if matches!(self.operation, Operation::Help) {
+            return Ok(help());
+        }
+        let workspace = match self.operation {
+            Operation::Initialize => Workspace::initialize(&self.path),
+            _ => Workspace::open(&self.path),
+        }
+        .map_err(|error| CliError {
+            code: "invalid_workspace",
+            message: error.to_string(),
+            exit: 4,
+        })?;
+        match self.operation {
+            Operation::Help => unreachable!(),
+            Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
+            Operation::Read(id) => {
+                let experience = workspace
+                    .read(id)
+                    .map_err(|error| CliError {
+                        code: "persistence_error",
+                        message: error.to_string(),
+                        exit: 1,
+                    })?
+                    .ok_or_else(|| CliError {
+                        code: "not_found",
+                        message: format!("Experience {id} does not exist"),
+                        exit: 3,
+                    })?;
+                Ok(json!({"experience": experience}))
+            }
+        }
+    }
+}
+
+fn help() -> Value {
+    json!({
+        "usage": "daedamnesis [--workspace PATH] COMMAND",
+        "commands": [
+            {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
+            {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
+            {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
+            {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
+        ],
+        "input": "Commands take arguments as shown; they do not prompt or read stdin.",
+        "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
+        "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
+        "values": {
+            "facets": {
+                "domain": [AnalysisDomain::Executable, AnalysisDomain::Firmware, AnalysisDomain::Protocol],
+                "platform": [Platform::Android, Platform::Linux, Platform::MacOs, Platform::Windows, Platform::BareMetal],
+                "format": [ArtifactFormat::Apk, ArtifactFormat::Elf, ArtifactFormat::MachO, ArtifactFormat::Pe, ArtifactFormat::Raw],
+                "toolchain": [Toolchain::Disassembler, Toolchain::Decompiler, Toolchain::Debugger],
+                "stage": [AnalysisStage::Triage, AnalysisStage::StaticAnalysis, AnalysisStage::DynamicAnalysis]
+            },
+            "review_source": [ReviewSource::Human, ReviewSource::TrustedAutomation { pipeline: "nonempty pipeline name".into() }]
+        },
+        "review_policy": "Admission requires an explicitly reviewed originating analysis, by a human or named trusted automation. Review declarations describe external review; Daedamnesis does not perform it.",
+        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace"}
+    })
+}
+
+fn default_workspace() -> Result<PathBuf, CliError> {
+    if let Some(path) = std::env::var_os("DAEDAMNESIS_WORKSPACE") {
+        return if path.is_empty() {
+            Err(CliError::invalid(
+                "DAEDAMNESIS_WORKSPACE must be a nonempty path",
+            ))
+        } else {
+            Ok(PathBuf::from(path))
+        };
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+        });
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        });
+    let base = base.filter(|path| path.is_absolute()).ok_or_else(|| {
+        CliError::invalid("cannot resolve per-user data directory; select --workspace PATH")
+    })?;
+    Ok(base.join("daedamnesis").join("workspace"))
+}
+
+/// Executes one noninteractive request and writes its JSON response to standard output.
+pub(crate) fn run() -> ExitCode {
+    let request = Request::parse(std::env::args_os().skip(1).collect());
+    let mut path = None;
+    let result = request.and_then(|request| {
+        let result = request.execute();
+        path = Some(request.path.canonicalize().unwrap_or(request.path));
+        result
+    });
+    let (response, exit) = match result {
+        Ok(result) => (json!({"ok": true, "workspace": path, "result": result}), 0),
+        Err(error) => (
+            json!({"ok": false, "workspace": path, "error": {"code": error.code, "message": error.message}}),
+            error.exit,
+        ),
+    };
+    let mut output = io::stdout().lock();
+    if serde_json::to_writer(&mut output, &response).is_err() || writeln!(output).is_err() {
+        eprintln!("could not write the JSON response to stdout");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::from(exit)
+}
