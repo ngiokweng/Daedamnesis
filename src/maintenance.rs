@@ -95,6 +95,17 @@ pub struct StableSnapshot {
     pub bundle_references: Vec<BundleReference>,
 }
 
+/// Retained causal records and recoverable pre-change states for one Experience.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExperienceHistory {
+    /// Stable identity whose retained history is returned.
+    pub experience_id: ExperienceId,
+    /// Meaningful changes in chronological order, bounded by `MAX_REVISION_RECORDS`.
+    pub revisions: Vec<RevisionRecord>,
+    /// Recoverable pre-change states, bounded by `MAX_STABLE_SNAPSHOTS`.
+    pub stable_snapshots: Vec<StableSnapshot>,
+}
+
 impl WorkspaceSession {
     pub(crate) fn set_bundle_references_with_revision(
         &self,
@@ -185,6 +196,17 @@ impl WorkspaceSession {
         target: LifecycleState,
         context: RevisionContext,
     ) -> io::Result<Experience> {
+        let experience = self.prepare_lifecycle_transition(id, target, context)?;
+        self.persist_experience(&experience, false)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_lifecycle_transition(
+        &self,
+        id: ExperienceId,
+        target: LifecycleState,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
         let mut experience = self.require_experience(id)?;
         let category = self.validate_revision_context(id, &context)?;
         if experience.lifecycle == target {
@@ -202,7 +224,6 @@ impl WorkspaceSession {
             context,
             category,
         );
-        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 
@@ -267,6 +288,17 @@ impl WorkspaceSession {
         snapshot_id: RevisionId,
         context: RevisionContext,
     ) -> io::Result<Experience> {
+        let experience = self.prepare_snapshot_recovery(id, snapshot_id, context)?;
+        self.persist_experience(&experience, false)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_snapshot_recovery(
+        &self,
+        id: ExperienceId,
+        snapshot_id: RevisionId,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
         let mut experience = self.require_experience(id)?;
         let category = self.validate_revision_context(id, &context)?;
         let snapshot = experience
@@ -295,7 +327,6 @@ impl WorkspaceSession {
             context,
             category,
         );
-        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 
@@ -471,6 +502,29 @@ fn invalid(message: &str) -> io::Error {
 }
 
 impl crate::Workspace {
+    /// Returns bounded Revision Records and snapshots; an unknown Experience fails with NotFound.
+    pub fn inspect_history(&self, id: ExperienceId) -> io::Result<ExperienceHistory> {
+        let experience = self.session()?.require_experience(id)?;
+        Ok(ExperienceHistory {
+            experience_id: id,
+            revisions: experience.revisions,
+            stable_snapshots: experience.stable_snapshots,
+        })
+    }
+
+    /// Returns a retained causal record by identity; an expired or unknown revision returns None.
+    pub fn inspect_revision(
+        &self,
+        id: ExperienceId,
+        revision_id: RevisionId,
+    ) -> io::Result<Option<RevisionRecord>> {
+        Ok(self
+            .inspect_history(id)?
+            .revisions
+            .into_iter()
+            .find(|revision| revision.id == revision_id))
+    }
+
     /// Replaces exact pins with a reasoned meaningful revision; unchanged pins add no history.
     pub fn set_bundle_references_with_revision(
         &self,

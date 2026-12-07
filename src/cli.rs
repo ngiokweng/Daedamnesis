@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod bundles;
+mod lifecycle;
 
 struct Request {
     path: PathBuf,
@@ -27,6 +28,7 @@ struct Request {
 enum Operation {
     Help,
     Bundle(bundles::Operation),
+    Lifecycle(lifecycle::Operation),
     Initialize,
     Open,
     Read(ExperienceId),
@@ -122,6 +124,13 @@ impl Request {
                     .to_str()
                     .ok_or_else(|| CliError::invalid("invalid bundle command"))?,
             )?),
+            (
+                Some(
+                    command @ ("lifecycle" | "history" | "revision" | "snapshot"
+                    | "recover-snapshot"),
+                ),
+                1,
+            ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
@@ -154,7 +163,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, read EXPERIENCE_ID, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
                 ));
             }
         };
@@ -188,6 +197,7 @@ impl Request {
         match &self.operation {
             Operation::Help => unreachable!(),
             Operation::Bundle(operation) => operation.execute(&workspace),
+            Operation::Lifecycle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
@@ -306,10 +316,12 @@ fn help() -> Value {
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
             {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
+            {"usage": "lifecycle | history | revision | snapshot | recover-snapshot", "description": "Reasoned lifecycle transitions and bounded history inspection/recovery from JSON on stdin; see lifecycle_history for full input shapes and retry semantics."},
             {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
         "bundles": bundles::help(),
+        "lifecycle_history": lifecycle::help(),
         "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
