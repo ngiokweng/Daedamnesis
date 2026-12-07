@@ -1,6 +1,7 @@
 //! Command parsing and JSON adaptation for the Workspace application service.
 
 mod applicability;
+mod conflict;
 mod feedback;
 mod historical;
 mod interchange;
@@ -42,6 +43,7 @@ enum Operation {
     FullRead(historical::Input),
     Feedback(feedback::Command),
     Applicability(applicability::Command),
+    DeclareConflict(conflict::Declaration),
     UpdateContent(ContentUpdateInput),
     SetBundlePins(pins::Input),
 }
@@ -142,6 +144,9 @@ impl Request {
             (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
             (Some("open"), 1) => Operation::Open,
+            (Some("declare-conflict"), 1) => {
+                Operation::DeclareConflict(conflict::Declaration::parse()?)
+            }
             (Some("export"), 1) => Operation::Export,
             (Some("import"), 1) => Operation::Import(
                 serde_json::from_reader(io::stdin().lock()).map_err(|error| {
@@ -180,7 +185,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
                 ));
             }
         };
@@ -222,6 +227,7 @@ impl Request {
             Operation::FullRead(input) => input.execute(&workspace),
             Operation::SetBundlePins(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
+            Operation::DeclareConflict(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
                 let outcome = workspace
                     .update_content_identified(
@@ -368,6 +374,7 @@ fn help() -> Value {
     interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
     pins::extend_help(&mut help);
+    conflict::extend_help(&mut help);
     help
 }
 
