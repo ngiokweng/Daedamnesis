@@ -1,10 +1,7 @@
 //! Data accepted and returned by the local Experience application service.
 
+use crate::ExperienceId;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-
-/// Stable identity of an admitted Experience.
-pub type ExperienceId = Uuid;
 
 /// An originating analysis's review declaration, supplied explicitly on admission.
 #[derive(Debug, Clone, PartialEq, Eq)]

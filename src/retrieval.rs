@@ -3,11 +3,10 @@
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     Applicability, BundleReference, BundleVersion, CoreFacets, Experience, ExperienceId,
-    LifecycleState, Workspace,
+    LifecycleState, RetrievalTraceId, Workspace,
 };
 
 /// Maximum complete Experience records accepted in a single retrieval request.
@@ -91,9 +90,6 @@ pub struct RetrievalResponse {
     pub trace_id: RetrievalTraceId,
 }
 
-/// Stable identity of one retrieval decision.
-pub type RetrievalTraceId = Uuid;
-
 /// Metadata and diagnostics considered for one candidate, including exclusions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateTrace {
@@ -144,7 +140,8 @@ struct BundleSummary {
 
 impl Workspace {
     /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
-    /// matches, helpful use, then fewer unhelpful uses, with stable identity breaking ties.
+    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
+    /// with stable identity breaking ties.
     /// Deprecated records remain discoverable; retired records are available through `read` and traces.
     pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
         if query.max_results > MAX_RETRIEVAL_RESULTS {
@@ -265,6 +262,7 @@ impl Workspace {
             lifecycle_preference(left.lifecycle)
                 .cmp(&lifecycle_preference(right.lifecycle))
                 .then_with(|| right.matched_facets.len().cmp(&left.matched_facets.len()))
+                .then_with(|| compatibility_evidence(right).cmp(&compatibility_evidence(left)))
                 .then_with(|| right.usage.helpful.cmp(&left.usage.helpful))
                 .then_with(|| left.usage.unhelpful.cmp(&right.usage.unhelpful))
                 .then_with(|| left_id.cmp(right_id))
@@ -334,21 +332,20 @@ impl Workspace {
             .collect::<io::Result<Vec<_>>>()?;
         diagnostics.sort_by_key(|candidate| candidate.experience_id);
         let trace = RetrievalTrace {
-            id: Uuid::new_v4(),
+            id: RetrievalTraceId::new_v4(),
             query,
             candidates: diagnostics,
             results: results.clone(),
-            rule_version: "applicability-3".into(),
+            rule_version: "applicability-4".into(),
             index_version: "experience-summary-2".into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
         fs::create_dir_all(&directory)?;
-        let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
-        serde_json::to_writer(pending.as_file_mut(), &trace)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist_noclobber(directory.join(format!("{}.json", trace.id)))
-            .map_err(|error| error.error)?;
+        crate::atomic_json::write(
+            &directory.join(format!("{}.json", trace.id)),
+            &trace,
+            crate::atomic_json::Publication::Create,
+        )?;
         Ok(RetrievalResponse {
             results,
             trace_id: trace.id,
@@ -381,7 +378,6 @@ impl Workspace {
     pub(crate) fn refresh_retrieval_summary(&self, experience: &Experience) -> io::Result<()> {
         let directory = self.experiences.parent().unwrap().join("retrieval-index");
         fs::create_dir_all(&directory)?;
-        let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
         let bundles = experience
             .bundle_references
             .iter()
@@ -405,11 +401,11 @@ impl Workspace {
             tags: experience.tags.clone(),
             bundles,
         };
-        serde_json::to_writer(pending.as_file_mut(), &summary)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist(directory.join(format!("{}.json", experience.id)))
-            .map_err(|error| error.error)?;
+        crate::atomic_json::write(
+            &directory.join(format!("{}.json", experience.id)),
+            &summary,
+            crate::atomic_json::Publication::Replace,
+        )?;
         match fs::remove_file(directory.join(format!("{}.dirty", experience.id))) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -430,7 +426,7 @@ impl Workspace {
                 let id = path
                     .file_stem()
                     .and_then(|name| name.to_str())
-                    .and_then(|name| Uuid::parse_str(name).ok())
+                    .and_then(|name| ExperienceId::parse_str(name).ok())
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "invalid Experience filename")
                     })?;
@@ -451,7 +447,7 @@ impl Workspace {
                 let id = path
                     .file_stem()
                     .and_then(|name| name.to_str())
-                    .and_then(|name| Uuid::parse_str(name).ok())
+                    .and_then(|name| ExperienceId::parse_str(name).ok())
                     .ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
@@ -465,6 +461,16 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+fn compatibility_evidence(factors: &RankingFactors) -> usize {
+    // Repeating pins must not amplify evidence for the same known analysis fact.
+    factors
+        .bundle_compatibility
+        .iter()
+        .flat_map(|bundle| &bundle.matched_facets)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 fn lifecycle_preference(state: LifecycleState) -> u8 {

@@ -3,9 +3,8 @@
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use crate::{CandidateTrace, ExperienceId, Workspace};
+use crate::{CandidateTrace, ConflictId, ExperienceId, Workspace};
 
 /// Maximum conflict contexts accompanying one complete retrieval result.
 pub const MAX_VISIBLE_CONFLICTS: usize = 5;
@@ -14,7 +13,7 @@ pub const MAX_VISIBLE_CONFLICTS: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExperienceConflict {
     /// Stable identity for interchange and historical retrieval context.
-    pub id: Uuid,
+    pub id: ConflictId,
     /// First Experience, in stable identity order.
     pub left: ExperienceId,
     /// Other independently addressable Experience.
@@ -61,19 +60,18 @@ impl Workspace {
             ));
         }
         let conflict = ExperienceConflict {
-            id: Uuid::new_v4(),
+            id: ConflictId::new_v4(),
             left: left.min(right),
             right: left.max(right),
             reason,
         };
         let directory = self.experiences.parent().unwrap().join("conflicts");
         fs::create_dir_all(&directory)?;
-        let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
-        serde_json::to_writer(pending.as_file_mut(), &conflict)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist_noclobber(directory.join(format!("{}.json", conflict.id)))
-            .map_err(|error| error.error)?;
+        crate::atomic_json::write(
+            &directory.join(format!("{}.json", conflict.id)),
+            &conflict,
+            crate::atomic_json::Publication::Create,
+        )?;
         Ok(conflict)
     }
 

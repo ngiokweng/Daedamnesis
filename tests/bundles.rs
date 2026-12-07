@@ -1,6 +1,6 @@
 use daedamnesis::{
     Applicability, BundleDeletion, BundleDraft, CoreFacets, EnvironmentRequirement,
-    ExperienceDraft, Platform, Review, UsageContract, Workspace,
+    ExperienceDraft, Platform, RetrievalQuery, Review, UsageContract, Workspace,
 };
 
 fn bundle(version: &str) -> BundleDraft {
@@ -19,6 +19,60 @@ fn bundle(version: &str) -> BundleDraft {
             ..CoreFacets::default()
         },
     }
+}
+
+#[test]
+fn retrieval_prefers_explicit_bundle_compatibility_over_unknown_evidence() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let mut experiences = (0..2)
+        .map(|_| {
+            workspace
+                .admit(
+                    ExperienceDraft {
+                        content: "Inspect symbols".into(),
+                        applicability: Applicability::default(),
+                        tags: vec![],
+                    },
+                    Review::Human,
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    experiences.sort_by_key(|experience| experience.id);
+    let mut unknown = bundle("unknown");
+    unknown.compatibility = CoreFacets::default();
+    let unknown = workspace.create_bundle(unknown).unwrap();
+    let mut known = bundle("known");
+    known.compatibility.platform = Some(Platform::Linux);
+    let known = workspace.create_bundle(known).unwrap();
+    workspace
+        .set_bundle_references(experiences[0].id, vec![unknown.reference])
+        .unwrap();
+    workspace
+        .set_bundle_references(experiences[1].id, vec![known.reference])
+        .unwrap();
+    let results = workspace
+        .retrieve(RetrievalQuery {
+            facets: CoreFacets {
+                platform: Some(Platform::Linux),
+                ..Default::default()
+            },
+            max_results: 2,
+            ..Default::default()
+        })
+        .unwrap()
+        .results;
+    assert_eq!(results[0].experience.id, experiences[1].id);
+    assert_eq!(
+        results[0].factors.bundle_compatibility[0].matched_facets,
+        vec!["platform"]
+    );
+    assert!(
+        results[1].factors.bundle_compatibility[0]
+            .matched_facets
+            .is_empty()
+    );
 }
 
 #[test]
