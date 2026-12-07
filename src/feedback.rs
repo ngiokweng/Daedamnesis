@@ -130,6 +130,9 @@ pub struct Feedback {
     pub trace_id: Option<RetrievalTraceId>,
     /// Opaque metadata supplied by an external runner.
     pub external_result: Option<ExternalBundleResult>,
+    /// Exact pins from the reported context, retained even when there is no trace or runner result.
+    #[serde(default)]
+    pub bundle_references: Vec<BundleReference>,
     /// Current explicit diagnosis, initially reported.
     pub triage: FeedbackTriage,
     /// Negative observations create a maintenance trigger, never an Experience mutation.
@@ -293,6 +296,7 @@ impl Workspace {
             observation: draft.observation,
             trace_id: draft.trace_id,
             external_result: draft.external_result,
+            bundle_references,
             triage: FeedbackTriage::Reported,
             maintenance_event: (draft.outcome != FeedbackOutcome::Helpful).then_some(
                 MaintenanceEvent {

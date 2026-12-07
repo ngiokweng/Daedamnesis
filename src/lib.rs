@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 mod bundle;
 mod experience;
 mod feedback;
+mod maintenance;
 mod retrieval;
 
 pub use bundle::*;
 pub use experience::*;
 pub use feedback::*;
+pub use maintenance::*;
 pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
@@ -43,6 +45,12 @@ impl Workspace {
 
     /// Admits a reviewed Experience and returns its newly persisted record.
     pub fn admit(&self, draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
+        let experience = Self::prepare_experience(draft, review)?;
+        self.persist_experience(&experience, true)?;
+        Ok(experience)
+    }
+
+    fn prepare_experience(draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
         let review_source = match review {
             Review::Unreviewed => {
                 return Err(io::Error::new(
@@ -77,9 +85,11 @@ impl Workspace {
             tags: draft.tags,
             review_source,
             bundle_references: Vec::new(),
+            lifecycle_reason: None,
+            revisions: Vec::new(),
+            stable_snapshots: Vec::new(),
+            split_origin: None,
         };
-
-        self.persist_experience(&experience, true)?;
         Ok(experience)
     }
 

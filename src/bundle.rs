@@ -1,11 +1,15 @@
 //! Independently published Bundle metadata for execution by external tools.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{CoreFacets, Experience, ExperienceId, Workspace};
+use crate::{CoreFacets, Experience, ExperienceId, RevisionContext, Workspace};
 
 /// Stable identity shared by all versions of a Bundle.
 pub type BundleId = Uuid;
@@ -72,7 +76,7 @@ pub enum BundleDeletion {
     Deleted,
     /// No such version exists.
     NotFound,
-    /// These Experiences prevent removal of the version.
+    /// Current or historical evidence associated with these Experiences prevents removal.
     Referenced(Vec<ExperienceId>),
 }
 
@@ -119,26 +123,23 @@ impl Workspace {
         Ok(metadata)
     }
 
-    /// Replaces an Experience's pins with existing exact Bundle versions and returns its record.
+    /// Replaces exact pins, recording an explicit caller-requested revision with no Feedback trigger.
+    /// Use `set_bundle_references_with_revision` to supply a specific reason or classified Feedback.
     pub fn set_bundle_references(
         &self,
         id: ExperienceId,
         references: Vec<BundleReference>,
     ) -> io::Result<Experience> {
-        let mut experience = self.read(id)?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "unknown Experience identity")
-        })?;
-        for reference in &references {
-            if self.read_bundle(reference)?.is_none() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "unknown Bundle version",
-                ));
-            }
-        }
-        experience.bundle_references = references;
-        self.persist_experience(&experience, false)?;
-        Ok(experience)
+        self.set_bundle_references_with_revision(
+            id,
+            references,
+            RevisionContext {
+                reason: "Maintainer explicitly replaced exact Bundle references".into(),
+                triggering_feedback: None,
+                summary: "Updated pinned Bundle versions; before and after pins are retained"
+                    .into(),
+            },
+        )
     }
 
     /// Returns exact version metadata, or `None` when the Bundle version is unknown.
@@ -159,7 +160,7 @@ impl Workspace {
         Ok(Some(metadata))
     }
 
-    /// Deletes an unreferenced version or reports the Experience identities protecting it.
+    /// Deletes a version only when current records, retained history, Feedback, and traces do not use it.
     pub fn delete_bundle_version(&self, reference: &BundleReference) -> io::Result<BundleDeletion> {
         if self.read_bundle(reference)?.is_none() {
             return Ok(BundleDeletion::NotFound);
@@ -176,7 +177,7 @@ impl Workspace {
         &self,
         reference: &BundleReference,
     ) -> io::Result<Vec<ExperienceId>> {
-        let mut users = Vec::new();
+        let mut users = BTreeSet::new();
         for entry in fs::read_dir(&self.experiences)? {
             let path = entry?.path();
             if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
@@ -190,13 +191,58 @@ impl Workspace {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid Experience path")
                 })?;
             if let Some(experience) = self.read(id)?
-                && experience.bundle_references.contains(reference)
+                && experience_references_bundle(&experience, reference)
             {
-                users.push(id);
+                users.insert(id);
             }
         }
-        users.sort();
-        Ok(users)
+        let root = self.experiences.parent().unwrap();
+        // Historical evidence can outlive bounded Experience history. Deletion must scan
+        // authoritative reports and traces rather than only their compact recent summaries.
+        for id in record_ids(&root.join("feedback").join("records"))? {
+            let feedback = self.read_feedback(id)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing Feedback record")
+            })?;
+            if feedback.bundle_references.contains(reference)
+                || feedback
+                    .external_result
+                    .as_ref()
+                    .is_some_and(|result| result.reference == *reference)
+            {
+                users.insert(feedback.experience_id);
+            }
+        }
+        for id in record_ids(&root.join("retrieval-traces"))? {
+            let trace = self.read_retrieval_trace(id)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing Retrieval Trace")
+            })?;
+            for candidate in trace.candidates {
+                if candidate
+                    .factors
+                    .bundle_compatibility
+                    .iter()
+                    .any(|bundle| bundle.reference == *reference)
+                {
+                    users.insert(candidate.experience_id);
+                }
+            }
+            for result in trace.results {
+                if experience_references_bundle(&result.experience, reference)
+                    || result
+                        .bundles
+                        .iter()
+                        .any(|bundle| bundle.reference == *reference)
+                    || result
+                        .factors
+                        .bundle_compatibility
+                        .iter()
+                        .any(|bundle| bundle.reference == *reference)
+                {
+                    users.insert(result.experience.id);
+                }
+            }
+        }
+        Ok(users.into_iter().collect())
     }
 
     fn bundles_path(&self) -> PathBuf {
@@ -208,6 +254,44 @@ impl Workspace {
             .join(reference.id.to_string())
             .join(format!("{}.json", reference.version))
     }
+}
+
+fn experience_references_bundle(experience: &Experience, reference: &BundleReference) -> bool {
+    experience.bundle_references.contains(reference)
+        || experience
+            .stable_snapshots
+            .iter()
+            .any(|snapshot| snapshot.bundle_references.contains(reference))
+        || experience.revisions.iter().any(|revision| {
+            revision.bundles_before.contains(reference)
+                || revision.bundles_after.contains(reference)
+        })
+}
+
+fn record_ids(directory: &Path) -> io::Result<Vec<Uuid>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let id = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(|name| Uuid::parse_str(name).ok())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid evidence record path")
+                })?;
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 fn validate_version(version: &str) -> io::Result<()> {

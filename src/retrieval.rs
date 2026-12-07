@@ -142,6 +142,7 @@ struct BundleSummary {
 impl Workspace {
     /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
     /// matches, helpful use, then fewer unhelpful uses, with stable identity breaking ties.
+    /// Deprecated records remain discoverable; retired records are available through `read` and traces.
     pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
         if query.max_results > MAX_RETRIEVAL_RESULTS {
             return Err(io::Error::new(
@@ -213,6 +214,10 @@ impl Workspace {
                         .iter()
                         .filter(|condition| !query.context.contains(condition))
                         .map(|condition| format!("condition:{condition}")),
+                )
+                .chain(
+                    (summary.lifecycle == LifecycleState::Retired)
+                        .then(|| "lifecycle:retired".into()),
                 )
                 .chain(bundle_compatibility.iter().flat_map(|bundle| {
                     bundle.mismatched_facets.iter().map(|facet| {
@@ -296,7 +301,7 @@ impl Workspace {
             query,
             candidates: diagnostics,
             results: results.clone(),
-            rule_version: "applicability-1".into(),
+            rule_version: "applicability-2".into(),
             index_version: "experience-summary-2".into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
