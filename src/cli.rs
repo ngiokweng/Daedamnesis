@@ -13,6 +13,8 @@ use daedamnesis::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod bundles;
+
 struct Request {
     path: PathBuf,
     operation: Operation,
@@ -20,6 +22,7 @@ struct Request {
 
 enum Operation {
     Help,
+    Bundle(bundles::Operation),
     Initialize,
     Open,
     Read(ExperienceId),
@@ -96,6 +99,11 @@ impl Request {
         let command = positional.first().and_then(|value| value.to_str());
         let operation = match (command, positional.len()) {
             (Some("help" | "--help" | "-h"), 1) => Operation::Help,
+            (Some("bundle"), 2) => Operation::Bundle(bundles::Operation::parse(
+                positional[1]
+                    .to_str()
+                    .ok_or_else(|| CliError::invalid("invalid bundle command"))?,
+            )?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
             (Some("admit"), 1) => Operation::Admit(
@@ -119,7 +127,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, or read EXPERIENCE_ID; use --help for command details",
+                    "expected init, open, admit, retrieve, read EXPERIENCE_ID, or bundle create|publish|read|delete; use --help for command details",
                 ));
             }
         };
@@ -152,6 +160,7 @@ impl Request {
         })?;
         match &self.operation {
             Operation::Help => unreachable!(),
+            Operation::Bundle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Admit(input) => {
                 let draft = ExperienceDraft {
@@ -241,9 +250,11 @@ fn help() -> Value {
             {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
+            {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
-        "input": "admit and retrieve read one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "bundles": bundles::help(),
+        "input": "bundle commands, admit and retrieve read one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
@@ -259,7 +270,7 @@ fn help() -> Value {
         },
         "review_policy": "Admission requires an explicitly reviewed originating analysis, by a human or named trusted automation. Review declarations describe external review; Daedamnesis does not perform it.",
         "identified_writes": "Supply optional request_id in admit JSON. Identifiers are exact nonblank strings scoped to the selected workspace. Retry the same operation and complete input with the same identifier after a lost response or persistence error: the original committed Experience is returned with replayed=true, even after later edits. Different operation or payload with that identifier fails as request_conflict. Use different identifiers for intentionally distinct admissions with identical content. Omit request_id to perform a new admission each time. Once committed, interrupted effects recover before later operations; an error can mean the decision committed. Local retry identities remain local and are not exported with knowledge.",
-        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict"}
+        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "7": "already_exists"}
     })
 }
 
