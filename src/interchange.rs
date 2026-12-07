@@ -1,0 +1,735 @@
+//! Versioned authoritative interchange, staged separately from derived retrieval metadata.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::*;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    version: u32,
+    experiences: Vec<Experience>,
+    bundles: Vec<BundleVersion>,
+    feedback: Vec<Feedback>,
+    traces: Vec<RetrievalTrace>,
+    conflicts: Vec<ExperienceConflict>,
+}
+
+impl Workspace {
+    /// Exports complete authoritative records as portable versioned JSON bytes, excluding caches.
+    pub fn export(&self) -> io::Result<Vec<u8>> {
+        let archive = self.archive()?;
+        archive.validate()?;
+        Ok(serde_json::to_vec(&archive)?)
+    }
+
+    /// Imports JSON after full validation, retaining independent identities and rejecting collisions.
+    /// Identical records are idempotent; derived metadata is rebuilt before staged publication.
+    pub fn import(&self, bytes: &[u8]) -> io::Result<()> {
+        let incoming: Archive = serde_json::from_slice(bytes)?;
+        if incoming.version != 1 {
+            return Err(invalid("unsupported workspace interchange version"));
+        }
+        // Stored domain records accept defaults for local upgrades. A versioned interchange
+        // must instead be complete and must never silently discard unknown knowledge fields.
+        shape(
+            &serde_json::to_value(&incoming)?,
+            &serde_json::from_slice(bytes)?,
+        )?;
+        let current = self.archive()?;
+        let archive = Archive {
+            version: 1,
+            experiences: merge(current.experiences, incoming.experiences, |e| {
+                e.id.to_string()
+            })?,
+            bundles: merge(current.bundles, incoming.bundles, |b| {
+                bundle_key(&b.reference)
+            })?,
+            feedback: merge(current.feedback, incoming.feedback, |f| f.id.to_string())?,
+            traces: merge(current.traces, incoming.traces, |t| t.id.to_string())?,
+            conflicts: merge(current.conflicts, incoming.conflicts, |c| c.id.to_string())?,
+        };
+        archive.validate()?;
+        let root = self.experiences.parent().unwrap();
+        let staging = tempfile::tempdir_in(root)?;
+        let staged = staging.path().join("incoming");
+        fs::create_dir(&staged)?;
+        for directory in [
+            "experiences",
+            "bundles",
+            "feedback/records",
+            "feedback/summaries",
+            "retrieval-traces",
+            "conflicts",
+        ] {
+            fs::create_dir_all(staged.join(directory))?;
+        }
+        for experience in &archive.experiences {
+            write(
+                &staged
+                    .join("experiences")
+                    .join(format!("{}.json", experience.id)),
+                experience,
+            )?;
+            fs::File::create(
+                staged
+                    .join("feedback/summaries")
+                    .join(format!("{}.dirty", experience.id)),
+            )?;
+        }
+        for bundle in &archive.bundles {
+            write(
+                &staged
+                    .join("bundles")
+                    .join(format!("{}.json", bundle_key(&bundle.reference))),
+                bundle,
+            )?;
+        }
+        for report in &archive.feedback {
+            write(
+                &staged
+                    .join("feedback/records")
+                    .join(format!("{}.json", report.id)),
+                report,
+            )?;
+        }
+        for trace in &archive.traces {
+            write(
+                &staged
+                    .join("retrieval-traces")
+                    .join(format!("{}.json", trace.id)),
+                trace,
+            )?;
+        }
+        for conflict in &archive.conflicts {
+            write(
+                &staged
+                    .join("conflicts")
+                    .join(format!("{}.json", conflict.id)),
+                conflict,
+            )?;
+        }
+        Workspace::open(&staged)?;
+        let backup = staging.path().join("previous");
+        let result = publish(root, &staged, &backup);
+        if let Err(error) = &result
+            && backup.exists()
+            && fs::read_dir(&backup)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(true)
+        {
+            // If the filesystem also refuses rollback, retain the old records for recovery
+            // rather than letting TempDir cleanup erase the only surviving authoritative copy.
+            let recovery = staging.keep();
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "import publication failed; recovery records retained at {}: {error}",
+                    recovery.display()
+                ),
+            ));
+        }
+        result
+    }
+
+    fn archive(&self) -> io::Result<Archive> {
+        let root = self.experiences.parent().unwrap();
+        Ok(Archive {
+            version: 1,
+            experiences: records(&root.join("experiences"), false, |e: &Experience| {
+                e.id.to_string()
+            })?,
+            bundles: records(&root.join("bundles"), true, |b: &BundleVersion| {
+                bundle_key(&b.reference)
+            })?,
+            feedback: records(&root.join("feedback/records"), false, |f: &Feedback| {
+                f.id.to_string()
+            })?,
+            traces: records(
+                &root.join("retrieval-traces"),
+                false,
+                |t: &RetrievalTrace| t.id.to_string(),
+            )?,
+            conflicts: self.stored_conflicts()?,
+        })
+    }
+}
+
+impl Archive {
+    fn validate(&self) -> io::Result<()> {
+        let graph = Graph {
+            experiences: self.experiences.iter().map(|e| (e.id, e)).collect(),
+            bundles: self
+                .bundles
+                .iter()
+                .map(|b| (bundle_key(&b.reference), b))
+                .collect(),
+            feedback: self.feedback.iter().map(|f| (f.id, f)).collect(),
+            traces: self.traces.iter().map(|t| (t.id, t)).collect(),
+            conflicts: self.conflicts.iter().map(|c| (c.id, c)).collect(),
+        };
+        for bundle in &self.bundles {
+            crate::bundle::validate_draft(&BundleDraft {
+                name: bundle.name.clone(),
+                version: bundle.reference.version.clone(),
+                usage_contract: bundle.usage_contract.clone(),
+                environment: bundle.environment.clone(),
+                compatibility: bundle.compatibility.clone(),
+            })?;
+        }
+        for experience in &self.experiences {
+            graph.experience(experience)?;
+        }
+        // Provenance is a directed ancestry graph, not a cycle of mutually originating records.
+        for experience in &self.experiences {
+            let mut visited = BTreeSet::new();
+            let mut current = experience;
+            while let Some(origin) = &current.split_origin {
+                require(visited.insert(current.id), "cyclic split provenance")?;
+                current = graph.experiences[&origin.source_experience];
+            }
+        }
+        let mut sequences: BTreeMap<ExperienceId, BTreeSet<u64>> = BTreeMap::new();
+        for report in &self.feedback {
+            graph.report(report)?;
+            require(
+                sequences
+                    .entry(report.experience_id)
+                    .or_default()
+                    .insert(report.sequence),
+                "duplicate Feedback sequence",
+            )?;
+        }
+        for sequence in sequences.values() {
+            require(
+                sequence.last().copied() == Some(sequence.len() as u64),
+                "incomplete Feedback sequence",
+            )?;
+        }
+        for trace in &self.traces {
+            graph.trace(trace)?;
+        }
+        for conflict in &self.conflicts {
+            graph.conflict(conflict)?;
+        }
+        Ok(())
+    }
+}
+
+struct Graph<'a> {
+    experiences: BTreeMap<ExperienceId, &'a Experience>,
+    bundles: BTreeMap<String, &'a BundleVersion>,
+    feedback: BTreeMap<FeedbackId, &'a Feedback>,
+    traces: BTreeMap<RetrievalTraceId, &'a RetrievalTrace>,
+    conflicts: BTreeMap<uuid::Uuid, &'a ExperienceConflict>,
+}
+
+impl Graph<'_> {
+    fn conflict(&self, conflict: &ExperienceConflict) -> io::Result<()> {
+        require(
+            conflict.left < conflict.right
+                && self.experiences.contains_key(&conflict.left)
+                && self.experiences.contains_key(&conflict.right),
+            "conflict requires two known distinct Experiences in identity order",
+        )?;
+        text(&conflict.reason)
+    }
+
+    fn pins(&self, pins: &[BundleReference]) -> io::Result<()> {
+        let mut unique = BTreeSet::new();
+        for pin in pins {
+            crate::bundle::validate_version(&pin.version)?;
+            let key = bundle_key(pin);
+            require(unique.insert(key.clone()), "duplicate Bundle pin")?;
+            require(
+                self.bundles.contains_key(&key),
+                "missing referenced Bundle version",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn context(
+        &self,
+        id: ExperienceId,
+        context: &RevisionContext,
+        category: Option<FeedbackCategory>,
+    ) -> io::Result<()> {
+        text(&context.reason)?;
+        text(&context.summary)?;
+        if let Some(trigger) = context.triggering_feedback {
+            let report = self
+                .feedback
+                .get(&trigger)
+                .ok_or_else(|| invalid("missing revision Feedback"))?;
+            require(
+                report.experience_id == id && category.is_some(),
+                "revision Feedback belongs to a different Experience or lacks captured diagnosis",
+            )?;
+            // Current triage can change after maintenance. The captured diagnosis is historical.
+        } else {
+            require(
+                category.is_none(),
+                "revision diagnosis has no triggering Feedback",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn state(
+        &self,
+        tags: &[String],
+        lifecycle: LifecycleState,
+        reason: &Option<String>,
+        pins: &[BundleReference],
+    ) -> io::Result<()> {
+        require(
+            tags.iter().all(|tag| crate::valid_tag(tag)),
+            "invalid Experience tag",
+        )?;
+        if let Some(reason) = reason {
+            text(reason)?;
+        }
+        require(
+            lifecycle == LifecycleState::Active || reason.is_some(),
+            "non-active lifecycle requires a reason",
+        )?;
+        self.pins(pins)
+    }
+
+    fn experience(&self, experience: &Experience) -> io::Result<()> {
+        require(
+            self.experiences.contains_key(&experience.id),
+            "missing Experience",
+        )?;
+        if let ReviewSource::TrustedAutomation { pipeline } = &experience.review_source {
+            require(
+                !pipeline.trim().is_empty(),
+                "automated review requires a pipeline",
+            )?;
+        }
+        self.state(
+            &experience.tags,
+            experience.lifecycle,
+            &experience.lifecycle_reason,
+            &experience.bundle_references,
+        )?;
+        require(
+            experience.revisions.len() <= MAX_REVISION_RECORDS
+                && experience.stable_snapshots.len() <= MAX_STABLE_SNAPSHOTS,
+            "Experience history exceeds retention bounds",
+        )?;
+        let mut revisions = BTreeMap::new();
+        for revision in &experience.revisions {
+            require(
+                revisions.insert(revision.id, revision).is_none(),
+                "duplicate revision identity",
+            )?;
+            self.context(experience.id, &revision.context, revision.feedback_category)?;
+            self.pins(&revision.bundles_before)?;
+            self.pins(&revision.bundles_after)?;
+            if revision.kind == RevisionKind::ApplicabilityNarrowed {
+                require(
+                    revision.feedback_category == Some(FeedbackCategory::ApplicabilityMismatch),
+                    "narrowing lacks captured Applicability diagnosis",
+                )?;
+            }
+            // SnapshotRecovered may refer to a state that has since expired from bounded history.
+        }
+        let mut snapshots = BTreeSet::new();
+        for snapshot in &experience.stable_snapshots {
+            require(snapshots.insert(snapshot.revision_id), "duplicate snapshot")?;
+            let revision = revisions
+                .get(&snapshot.revision_id)
+                .ok_or_else(|| invalid("snapshot has no retained revision"))?;
+            require(
+                snapshot.bundle_references == revision.bundles_before,
+                "snapshot pins disagree with its revision",
+            )?;
+            self.state(
+                &snapshot.tags,
+                snapshot.lifecycle,
+                &snapshot.lifecycle_reason,
+                &snapshot.bundle_references,
+            )?;
+        }
+        if let Some(origin) = &experience.split_origin {
+            require(
+                origin.source_experience != experience.id
+                    && self.experiences.contains_key(&origin.source_experience),
+                "missing or self-referential split source",
+            )?;
+            text(&origin.distinct_knowledge)?;
+            require(
+                origin.context.triggering_feedback.is_some()
+                    && matches!(
+                        origin.feedback_category,
+                        FeedbackCategory::ApplicabilityMismatch
+                            | FeedbackCategory::ExperienceContentError
+                    ),
+                "split requires source Feedback diagnosis",
+            )?;
+            self.context(
+                origin.source_experience,
+                &origin.context,
+                Some(origin.feedback_category),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn report(&self, report: &Feedback) -> io::Result<()> {
+        require(
+            self.experiences.contains_key(&report.experience_id),
+            "missing Feedback Experience",
+        )?;
+        require(
+            report.sequence > 0
+                && !report.analysis_context.trim().is_empty()
+                && !report.observation.trim().is_empty(),
+            "invalid Feedback submission",
+        )?;
+        self.pins(&report.bundle_references)?;
+        match &report.triage {
+            FeedbackTriage::Reported => {}
+            FeedbackTriage::Confirmed { reason } | FeedbackTriage::Unresolved { reason } => {
+                require(!reason.trim().is_empty(), "empty triage reason")?
+            }
+            FeedbackTriage::Reclassified { category, reason } => require(
+                !reason.trim().is_empty() && *category != report.initial_category,
+                "invalid reclassification",
+            )?,
+        }
+        let expected = (report.outcome != FeedbackOutcome::Helpful).then_some(MaintenanceEvent {
+            feedback_id: report.id,
+            experience_id: report.experience_id,
+        });
+        require(
+            report.maintenance_event == expected,
+            "Feedback maintenance event disagrees with submission",
+        )?;
+        if let Some(id) = report.trace_id {
+            let trace = self
+                .traces
+                .get(&id)
+                .ok_or_else(|| invalid("missing Feedback Retrieval Trace"))?;
+            let candidate = trace
+                .candidates
+                .iter()
+                .find(|c| c.experience_id == report.experience_id)
+                .ok_or_else(|| invalid("Feedback Experience absent from trace"))?;
+            let pins = candidate
+                .factors
+                .bundle_compatibility
+                .iter()
+                .map(|b| b.reference.clone())
+                .collect::<Vec<_>>();
+            require(
+                report.bundle_references == pins,
+                "Feedback pins disagree with reported trace",
+            )?;
+        }
+        if let Some(result) = &report.external_result {
+            require(
+                report.bundle_references.contains(&result.reference)
+                    && !result.runner.trim().is_empty()
+                    && !result.diagnostics.trim().is_empty(),
+                "invalid external Bundle result",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn factors(&self, factors: &RankingFactors) -> io::Result<()> {
+        self.pins(
+            &factors
+                .bundle_compatibility
+                .iter()
+                .map(|b| b.reference.clone())
+                .collect::<Vec<_>>(),
+        )?;
+        for bundle in &factors.bundle_compatibility {
+            require(
+                self.bundles[&bundle_key(&bundle.reference)].compatibility == bundle.compatibility,
+                "trace Bundle compatibility differs from immutable metadata",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn trace(&self, trace: &RetrievalTrace) -> io::Result<()> {
+        require(
+            !trace.rule_version.trim().is_empty() && !trace.index_version.trim().is_empty(),
+            "trace versions are required",
+        )?;
+        require(
+            trace.query.max_results <= MAX_RETRIEVAL_RESULTS
+                && trace.results.len() <= trace.query.max_results
+                && trace.query.tags.iter().all(|t| crate::valid_tag(t)),
+            "invalid trace query or bound",
+        )?;
+        let mut candidates = BTreeMap::new();
+        for candidate in &trace.candidates {
+            require(
+                self.experiences.contains_key(&candidate.experience_id)
+                    && candidates
+                        .insert(candidate.experience_id, candidate)
+                        .is_none(),
+                "missing or duplicate trace candidate",
+            )?;
+            require(
+                candidate.tags.iter().all(|t| crate::valid_tag(t)),
+                "invalid trace candidate tag",
+            )?;
+            self.factors(&candidate.factors)?;
+        }
+        let mut returned = BTreeSet::new();
+        for result in &trace.results {
+            let id = result.experience.id;
+            require(returned.insert(id), "duplicate trace result")?;
+            let candidate = candidates
+                .get(&id)
+                .ok_or_else(|| invalid("trace result missing from candidate set"))?;
+            require(
+                candidate.exclusions.is_empty()
+                    && candidate.factors == result.factors
+                    && candidate.applicability == result.experience.applicability
+                    && candidate.tags == result.experience.tags
+                    && result.experience.lifecycle == result.factors.lifecycle,
+                "trace result disagrees with captured candidate",
+            )?;
+            self.experience(&result.experience)?;
+            self.factors(&result.factors)?;
+            let pins = result
+                .bundles
+                .iter()
+                .map(|b| b.reference.clone())
+                .collect::<Vec<_>>();
+            require(
+                pins == result.experience.bundle_references
+                    && pins
+                        == result
+                            .factors
+                            .bundle_compatibility
+                            .iter()
+                            .map(|b| b.reference.clone())
+                            .collect::<Vec<_>>(),
+                "trace result Bundle pins disagree",
+            )?;
+            for bundle in &result.bundles {
+                require(
+                    self.bundles.get(&bundle_key(&bundle.reference)).copied() == Some(bundle),
+                    "trace contains altered immutable Bundle metadata",
+                )?;
+            }
+            require(
+                result.feedback.recent.len() <= MAX_RECENT_FEEDBACK
+                    && result.feedback.total
+                        == result
+                            .feedback
+                            .usage
+                            .helpful
+                            .checked_add(result.feedback.usage.unhelpful)
+                            .ok_or_else(|| invalid("Feedback count overflow"))?
+                    && result.feedback.maintenance_events == result.feedback.usage.unhelpful
+                    && result.feedback.usage == result.factors.usage,
+                "invalid trace Feedback summary",
+            )?;
+            for overview in &result.feedback.recent {
+                let report = self
+                    .feedback
+                    .get(&overview.id)
+                    .ok_or_else(|| invalid("trace summary references missing Feedback"))?;
+                require(
+                    report.experience_id == id
+                        && report.sequence == overview.sequence
+                        && report.outcome == overview.outcome
+                        && report.initial_category == overview.initial_category,
+                    "trace summary disagrees with submitted Feedback",
+                )?;
+            }
+            require(
+                result.conflicts.entries.len() <= MAX_VISIBLE_CONFLICTS
+                    && result.conflicts.entries.len() <= result.conflicts.total,
+                "invalid conflict summary bound",
+            )?;
+            let mut seen = BTreeSet::new();
+            for context in &result.conflicts.entries {
+                let conflict = &context.conflict;
+                self.conflict(conflict)?;
+                require(
+                    seen.insert(conflict.id)
+                        && self.conflicts.get(&conflict.id).copied() == Some(conflict),
+                    "missing, duplicate, or altered conflict declaration",
+                )?;
+                require(
+                    conflict.left == id || conflict.right == id,
+                    "unrelated conflict in trace result",
+                )?;
+                let peer_id = if conflict.left == id {
+                    conflict.right
+                } else {
+                    conflict.left
+                };
+                require(
+                    candidates.get(&peer_id).copied() == Some(&context.peer),
+                    "conflict peer differs from captured candidate",
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn require(condition: bool, message: &str) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(invalid(message))
+    }
+}
+
+fn text(value: &str) -> io::Result<()> {
+    require(
+        !value.trim().is_empty() && value.len() <= MAX_REVISION_TEXT_BYTES,
+        "maintenance text must be nonblank and at most 1024 bytes",
+    )
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn shape(expected: &serde_json::Value, supplied: &serde_json::Value) -> io::Result<()> {
+    match (expected, supplied) {
+        (serde_json::Value::Object(expected), serde_json::Value::Object(supplied)) => {
+            require(
+                expected.len() == supplied.len(),
+                "unknown or missing interchange fields",
+            )?;
+            for (key, value) in expected {
+                shape(
+                    value,
+                    supplied
+                        .get(key)
+                        .ok_or_else(|| invalid("missing interchange field"))?,
+                )?;
+            }
+        }
+        (serde_json::Value::Array(expected), serde_json::Value::Array(supplied)) => {
+            for (expected, supplied) in expected.iter().zip(supplied) {
+                shape(expected, supplied)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn bundle_key(reference: &BundleReference) -> String {
+    format!("{}/{}", reference.id, reference.version)
+}
+
+fn merge<T: PartialEq>(
+    current: Vec<T>,
+    incoming: Vec<T>,
+    key: impl Fn(&T) -> String,
+) -> io::Result<Vec<T>> {
+    let mut combined = BTreeMap::new();
+    for record in current.into_iter().chain(incoming) {
+        let id = key(&record);
+        if let Some(previous) = combined.get(&id) {
+            if previous != &record {
+                return Err(invalid(
+                    "same identity has different content; import never overwrites records",
+                ));
+            }
+        } else {
+            combined.insert(id, record);
+        }
+    }
+    Ok(combined.into_values().collect())
+}
+
+pub(crate) fn records<T: DeserializeOwned>(
+    directory: &Path,
+    nested: bool,
+    key: impl Fn(&T) -> String,
+) -> io::Result<Vec<T>> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if nested && path.is_dir() {
+            for entry in fs::read_dir(path)? {
+                paths.push(entry?.path());
+            }
+        } else {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut records = Vec::new();
+    for path in paths {
+        if path.extension().is_some_and(|e| e == "json") {
+            let record = serde_json::from_reader(io::BufReader::new(fs::File::open(&path)?))?;
+            if path != directory.join(format!("{}.json", key(&record))) {
+                return Err(invalid("record identity does not match its stored path"));
+            }
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    fs::create_dir_all(path.parent().unwrap())?;
+    let mut file = fs::File::create(path)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.sync_all()
+}
+
+fn publish(root: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
+    fs::create_dir(backup)?;
+    let mut published: Vec<PathBuf> = Vec::new();
+    let mut saved: Vec<PathBuf> = Vec::new();
+    let result = (|| {
+        // Directory swaps keep all validation and index construction outside the live workspace.
+        // The service is single-user; rollback restores the old directories on a publish failure.
+        for name in [
+            "experiences",
+            "bundles",
+            "feedback",
+            "retrieval-traces",
+            "retrieval-index",
+            "conflicts",
+        ] {
+            let name = PathBuf::from(name);
+            if root.join(&name).exists() {
+                fs::rename(root.join(&name), backup.join(&name))?;
+                saved.push(name.clone());
+            }
+            fs::rename(staged.join(&name), root.join(&name))?;
+            published.push(name);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for name in published.into_iter().rev() {
+            fs::rename(root.join(&name), staged.join(&name))?;
+        }
+        for name in saved.into_iter().rev() {
+            fs::rename(backup.join(&name), root.join(&name))?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}

@@ -294,7 +294,7 @@ fn record_ids(directory: &Path) -> io::Result<Vec<Uuid>> {
     Ok(ids)
 }
 
-fn validate_version(version: &str) -> io::Result<()> {
+pub(crate) fn validate_version(version: &str) -> io::Result<()> {
     if version.is_empty()
         || version.len() > 128
         || !version.starts_with(|character: char| character.is_ascii_alphanumeric())
@@ -311,7 +311,7 @@ fn validate_version(version: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_draft(draft: &BundleDraft) -> io::Result<()> {
+pub(crate) fn validate_draft(draft: &BundleDraft) -> io::Result<()> {
     validate_version(&draft.version)?;
     if draft.name.trim().is_empty() || draft.usage_contract.instructions.trim().is_empty() {
         return Err(io::Error::new(
