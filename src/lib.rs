@@ -4,10 +4,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod atomic_json;
 mod bundle;
 mod conflict;
 mod experience;
 mod feedback;
+mod identity;
 mod interchange;
 mod maintenance;
 mod retrieval;
@@ -16,6 +18,7 @@ pub use bundle::*;
 pub use conflict::*;
 pub use experience::*;
 pub use feedback::*;
+pub use identity::*;
 pub use maintenance::*;
 pub use retrieval::*;
 
@@ -97,6 +100,13 @@ impl Workspace {
     }
 
     /// Returns the current record for an Experience, or no record if the identity is unknown.
+    ///
+    /// Identities from other domains cannot address an Experience:
+    /// ```compile_fail
+    /// use daedamnesis::{BundleId, Workspace};
+    /// let workspace = Workspace::initialize("workspace").unwrap();
+    /// workspace.read(BundleId::new_v4());
+    /// ```
     pub fn read(&self, id: ExperienceId) -> io::Result<Option<Experience>> {
         let file = match fs::File::open(self.experience_path(id)) {
             Ok(file) => file,
@@ -125,21 +135,16 @@ impl Workspace {
     ) -> io::Result<()> {
         // Invalidation must precede content replacement: a failed index write must never
         // allow retrieval to silently rank an Experience using its previous Applicability.
-        let mut pending = tempfile::NamedTempFile::new_in(&self.experiences)?;
-        serde_json::to_writer(pending.as_file_mut(), experience)?;
-        pending.as_file().sync_all()?;
+        let pending =
+            atomic_json::PreparedJson::prepare(&self.experience_path(experience.id), experience)?;
         let directory = self.experiences.parent().unwrap().join("retrieval-index");
         fs::create_dir_all(&directory)?;
         fs::File::create(directory.join(format!("{}.dirty", experience.id)))?.sync_all()?;
-        if create {
-            pending
-                .persist_noclobber(self.experience_path(experience.id))
-                .map_err(|error| error.error)?;
+        pending.publish(if create {
+            atomic_json::Publication::Create
         } else {
-            pending
-                .persist(self.experience_path(experience.id))
-                .map_err(|error| error.error)?;
-        }
+            atomic_json::Publication::Replace
+        })?;
         self.refresh_retrieval_summary(experience)
     }
 }

@@ -67,6 +67,157 @@ fn bundle(version: &str) -> BundleDraft {
 }
 
 #[test]
+fn portable_bundle_versions_keep_case_distinct_and_windows_reserved_names() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let first = workspace.create_bundle(bundle("v1")).unwrap();
+    let mut archive: serde_json::Value =
+        serde_json::from_slice(&workspace.export().unwrap()).unwrap();
+    let mut second = first.clone();
+    second.reference.version = "V1".into();
+    second.name = "Different version".into();
+    archive["bundles"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(&second).unwrap());
+    workspace
+        .import(&serde_json::to_vec(&archive).unwrap())
+        .unwrap();
+    assert_eq!(
+        workspace.read_bundle(&first.reference).unwrap(),
+        Some(first)
+    );
+    assert_eq!(
+        workspace.read_bundle(&second.reference).unwrap(),
+        Some(second.clone())
+    );
+    for version in ["CON", "NUL", "COM1", &"X".repeat(128)] {
+        let published = workspace
+            .publish_bundle_version(second.reference.id, bundle(version))
+            .unwrap();
+        assert_eq!(
+            workspace.read_bundle(&published.reference).unwrap(),
+            Some(published)
+        );
+    }
+    let bytes = workspace.export().unwrap();
+    workspace.import(&bytes).unwrap();
+    assert_eq!(workspace.export().unwrap(), bytes);
+}
+
+#[test]
+fn interchange_preserves_empty_bundle_identities_in_both_workspaces() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let incoming = source.create_bundle(bundle("1")).unwrap();
+    assert_eq!(
+        source.delete_bundle_version(&incoming.reference).unwrap(),
+        BundleDeletion::Deleted
+    );
+    let bytes = source.export().unwrap();
+    source.import(&bytes).unwrap();
+    source
+        .publish_bundle_version(incoming.reference.id, bundle("2"))
+        .unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let local = target.create_bundle(bundle("1")).unwrap();
+    target.delete_bundle_version(&local.reference).unwrap();
+    target.import(&bytes).unwrap();
+    target.import(&bytes).unwrap();
+    for id in [incoming.reference.id, local.reference.id] {
+        let published = target.publish_bundle_version(id, bundle("2")).unwrap();
+        assert_eq!(
+            target.read_bundle(&published.reference).unwrap(),
+            Some(published)
+        );
+    }
+}
+
+#[test]
+fn legacy_interchange_infers_bundle_identities_from_published_versions() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let published = source.create_bundle(bundle("1")).unwrap();
+    let mut archive: serde_json::Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    archive["version"] = serde_json::json!(1);
+    archive.as_object_mut().unwrap().remove("bundle_identities");
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    target
+        .import(&serde_json::to_vec(&archive).unwrap())
+        .unwrap();
+    assert_eq!(
+        target.read_bundle(&published.reference).unwrap(),
+        Some(published.clone())
+    );
+    target
+        .publish_bundle_version(published.reference.id, bundle("2"))
+        .unwrap();
+}
+
+#[test]
+fn legacy_bundle_files_remain_readable_without_duplicate_export_or_overwrite() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let draft = bundle("v1");
+    let legacy = BundleVersion {
+        reference: BundleReference {
+            id: BundleId::new_v4(),
+            version: draft.version,
+        },
+        name: draft.name,
+        usage_contract: draft.usage_contract,
+        environment: draft.environment,
+        compatibility: draft.compatibility,
+    };
+    let directory = local
+        .path()
+        .join("bundles")
+        .join(legacy.reference.id.to_string());
+    std::fs::create_dir_all(&directory).unwrap();
+    let old_path = directory.join("v1.json");
+    std::fs::write(&old_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(
+        workspace.read_bundle(&legacy.reference).unwrap(),
+        Some(legacy.clone())
+    );
+    assert_eq!(
+        workspace
+            .publish_bundle_version(legacy.reference.id, bundle("v1"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    let distinct = workspace
+        .publish_bundle_version(legacy.reference.id, bundle("V1"))
+        .unwrap();
+    let bytes = workspace.export().unwrap();
+    workspace.import(&bytes).unwrap();
+    // A retained legacy copy must neither duplicate nor replace the encoded record.
+    std::fs::write(&old_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(workspace.export().unwrap(), bytes);
+    let mut altered = legacy.clone();
+    altered.name = "Conflicting legacy copy".into();
+    std::fs::write(&old_path, serde_json::to_vec(&altered).unwrap()).unwrap();
+    assert!(workspace.export().is_err());
+    assert_eq!(
+        workspace.read_bundle(&legacy.reference).unwrap(),
+        Some(legacy.clone())
+    );
+    std::fs::write(old_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(
+        workspace.delete_bundle_version(&legacy.reference).unwrap(),
+        BundleDeletion::Deleted
+    );
+    assert_eq!(workspace.read_bundle(&legacy.reference).unwrap(), None);
+    assert_eq!(
+        workspace.read_bundle(&distinct.reference).unwrap(),
+        Some(distinct)
+    );
+}
+
+#[test]
 fn complete_roundtrip_preserves_historical_pins_triage_split_recovery_and_exact_trace() {
     let source_dir = tempfile::tempdir().unwrap();
     let source = Workspace::initialize(source_dir.path()).unwrap();

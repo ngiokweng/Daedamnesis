@@ -15,6 +15,8 @@ use crate::*;
 struct Archive {
     version: u32,
     experiences: Vec<Experience>,
+    #[serde(default)]
+    bundle_identities: Vec<BundleId>,
     bundles: Vec<BundleVersion>,
     feedback: Vec<Feedback>,
     traces: Vec<RetrievalTrace>,
@@ -32,22 +34,43 @@ impl Workspace {
     /// Imports JSON after full validation, retaining independent identities and rejecting collisions.
     /// Identical records are idempotent; derived metadata is rebuilt before staged publication.
     pub fn import(&self, bytes: &[u8]) -> io::Result<()> {
-        let incoming: Archive = serde_json::from_slice(bytes)?;
-        if incoming.version != 1 {
+        let mut incoming: Archive = serde_json::from_slice(bytes)?;
+        if !matches!(incoming.version, 1 | 2) {
             return Err(invalid("unsupported workspace interchange version"));
         }
         // Stored domain records accept defaults for local upgrades. A versioned interchange
         // must instead be complete and must never silently discard unknown knowledge fields.
-        shape(
-            &serde_json::to_value(&incoming)?,
-            &serde_json::from_slice(bytes)?,
-        )?;
+        let mut expected = serde_json::to_value(&incoming)?;
+        if incoming.version == 1 {
+            expected
+                .as_object_mut()
+                .unwrap()
+                .remove("bundle_identities");
+        }
+        shape(&expected, &serde_json::from_slice(bytes)?)?;
+        if incoming.version == 1 {
+            // The earlier format only retained identities that still had a published version.
+            incoming.bundle_identities = incoming
+                .bundles
+                .iter()
+                .map(|bundle| bundle.reference.id)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         let current = self.archive()?;
         let archive = Archive {
-            version: 1,
+            version: 2,
             experiences: merge(current.experiences, incoming.experiences, |e| {
                 e.id.to_string()
             })?,
+            bundle_identities: current
+                .bundle_identities
+                .into_iter()
+                .chain(incoming.bundle_identities)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             bundles: merge(current.bundles, incoming.bundles, |b| {
                 bundle_key(&b.reference)
             })?,
@@ -83,11 +106,15 @@ impl Workspace {
                     .join(format!("{}.dirty", experience.id)),
             )?;
         }
+        for id in &archive.bundle_identities {
+            fs::create_dir(staged.join("bundles").join(id.to_string()))?;
+        }
         for bundle in &archive.bundles {
             write(
-                &staged
-                    .join("bundles")
-                    .join(format!("{}.json", bundle_key(&bundle.reference))),
+                &staged.join("bundles").join(format!(
+                    "{}.json",
+                    crate::bundle::storage_key(&bundle.reference)
+                )),
                 bundle,
             )?;
         }
@@ -141,13 +168,21 @@ impl Workspace {
     fn archive(&self) -> io::Result<Archive> {
         let root = self.experiences.parent().unwrap();
         Ok(Archive {
-            version: 1,
+            version: 2,
             experiences: records(&root.join("experiences"), false, |e: &Experience| {
                 e.id.to_string()
             })?,
-            bundles: records(&root.join("bundles"), true, |b: &BundleVersion| {
-                bundle_key(&b.reference)
-            })?,
+            bundle_identities: bundle_identities(&root.join("bundles"))?,
+            bundles: merge(
+                Vec::new(),
+                records_at(&root.join("bundles"), true, |b: &BundleVersion| {
+                    vec![
+                        crate::bundle::storage_key(&b.reference),
+                        bundle_key(&b.reference),
+                    ]
+                })?,
+                |b| bundle_key(&b.reference),
+            )?,
             feedback: records(&root.join("feedback/records"), false, |f: &Feedback| {
                 f.id.to_string()
             })?,
@@ -175,6 +210,10 @@ impl Archive {
             conflicts: self.conflicts.iter().map(|c| (c.id, c)).collect(),
         };
         for bundle in &self.bundles {
+            require(
+                self.bundle_identities.contains(&bundle.reference.id),
+                "Bundle version has no identity",
+            )?;
             crate::bundle::validate_draft(&BundleDraft {
                 name: bundle.name.clone(),
                 version: bundle.reference.version.clone(),
@@ -222,12 +261,31 @@ impl Archive {
     }
 }
 
+fn bundle_identities(directory: &Path) -> io::Result<Vec<BundleId>> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut ids = BTreeSet::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let id = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| BundleId::parse_str(name).ok())
+                .ok_or_else(|| invalid("invalid Bundle identity directory"))?;
+            ids.insert(id);
+        }
+    }
+    Ok(ids.into_iter().collect())
+}
+
 struct Graph<'a> {
     experiences: BTreeMap<ExperienceId, &'a Experience>,
     bundles: BTreeMap<String, &'a BundleVersion>,
     feedback: BTreeMap<FeedbackId, &'a Feedback>,
     traces: BTreeMap<RetrievalTraceId, &'a RetrievalTrace>,
-    conflicts: BTreeMap<uuid::Uuid, &'a ExperienceConflict>,
+    conflicts: BTreeMap<ConflictId, &'a ExperienceConflict>,
 }
 
 impl Graph<'_> {
@@ -389,31 +447,8 @@ impl Graph<'_> {
             self.experiences.contains_key(&report.experience_id),
             "missing Feedback Experience",
         )?;
-        require(
-            report.sequence > 0
-                && !report.analysis_context.trim().is_empty()
-                && !report.observation.trim().is_empty(),
-            "invalid Feedback submission",
-        )?;
+        crate::feedback::validate_feedback(report).map_err(invalid)?;
         self.pins(&report.bundle_references)?;
-        match &report.triage {
-            FeedbackTriage::Reported => {}
-            FeedbackTriage::Confirmed { reason } | FeedbackTriage::Unresolved { reason } => {
-                require(!reason.trim().is_empty(), "empty triage reason")?
-            }
-            FeedbackTriage::Reclassified { category, reason } => require(
-                !reason.trim().is_empty() && *category != report.initial_category,
-                "invalid reclassification",
-            )?,
-        }
-        let expected = (report.outcome != FeedbackOutcome::Helpful).then_some(MaintenanceEvent {
-            feedback_id: report.id,
-            experience_id: report.experience_id,
-        });
-        require(
-            report.maintenance_event == expected,
-            "Feedback maintenance event disagrees with submission",
-        )?;
         if let Some(id) = report.trace_id {
             let trace = self
                 .traces
@@ -433,14 +468,6 @@ impl Graph<'_> {
             require(
                 report.bundle_references == pins,
                 "Feedback pins disagree with reported trace",
-            )?;
-        }
-        if let Some(result) = &report.external_result {
-            require(
-                report.bundle_references.contains(&result.reference)
-                    && !result.runner.trim().is_empty()
-                    && !result.diagnostics.trim().is_empty(),
-                "invalid external Bundle result",
             )?;
         }
         Ok(())
@@ -662,6 +689,14 @@ pub(crate) fn records<T: DeserializeOwned>(
     nested: bool,
     key: impl Fn(&T) -> String,
 ) -> io::Result<Vec<T>> {
+    records_at(directory, nested, |record| vec![key(record)])
+}
+
+fn records_at<T: DeserializeOwned>(
+    directory: &Path,
+    nested: bool,
+    keys: impl Fn(&T) -> Vec<String>,
+) -> io::Result<Vec<T>> {
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -681,7 +716,10 @@ pub(crate) fn records<T: DeserializeOwned>(
     for path in paths {
         if path.extension().is_some_and(|e| e == "json") {
             let record = serde_json::from_reader(io::BufReader::new(fs::File::open(&path)?))?;
-            if path != directory.join(format!("{}.json", key(&record))) {
+            if !keys(&record)
+                .iter()
+                .any(|key| path == directory.join(format!("{key}.json")))
+            {
                 return Err(invalid("record identity does not match its stored path"));
             }
             records.push(record);
@@ -692,9 +730,7 @@ pub(crate) fn records<T: DeserializeOwned>(
 
 fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
-    let mut file = fs::File::create(path)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.sync_all()
+    crate::atomic_json::write(path, value, crate::atomic_json::Publication::Create)
 }
 
 fn publish(root: &Path, staged: &Path, backup: &Path) -> io::Result<()> {

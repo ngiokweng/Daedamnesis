@@ -7,12 +7,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use crate::{CoreFacets, Experience, ExperienceId, RevisionContext, Workspace};
-
-/// Stable identity shared by all versions of a Bundle.
-pub type BundleId = Uuid;
+use crate::{BundleId, CoreFacets, Experience, ExperienceId, RevisionContext, Workspace};
 
 /// A pinned reference to an independently published Bundle version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +103,12 @@ impl Workspace {
             id,
             version: draft.version.clone(),
         };
+        if self.read_bundle(&reference)?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Bundle version already published",
+            ));
+        }
         let metadata = BundleVersion {
             reference,
             name: draft.name,
@@ -114,12 +116,11 @@ impl Workspace {
             environment: draft.environment,
             compatibility: draft.compatibility,
         };
-        let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(pending.as_file_mut(), &metadata)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist_noclobber(self.bundle_version_path(&metadata.reference))
-            .map_err(|error| error.error)?;
+        crate::atomic_json::write(
+            &self.bundle_version_path(&metadata.reference),
+            &metadata,
+            crate::atomic_json::Publication::Create,
+        )?;
         Ok(metadata)
     }
 
@@ -145,19 +146,15 @@ impl Workspace {
     /// Returns exact version metadata, or `None` when the Bundle version is unknown.
     pub fn read_bundle(&self, reference: &BundleReference) -> io::Result<Option<BundleVersion>> {
         validate_version(&reference.version)?;
-        let file = match fs::File::open(self.bundle_version_path(reference)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let metadata: BundleVersion = serde_json::from_reader(io::BufReader::new(file))?;
-        if metadata.reference != *reference {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "stored Bundle reference does not match its record path",
-            ));
+        if let Some(metadata) =
+            read_version(&self.bundle_version_path(reference), reference, false)?
+        {
+            return Ok(Some(metadata));
         }
-        Ok(Some(metadata))
+        match self.legacy_bundle_path(reference)? {
+            Some(path) => read_version(&path, reference, true),
+            None => Ok(None),
+        }
     }
 
     /// Deletes a version only when current records, retained history, Feedback, and traces do not use it.
@@ -169,7 +166,16 @@ impl Workspace {
         if !references.is_empty() {
             return Ok(BundleDeletion::Referenced(references));
         }
-        fs::remove_file(self.bundle_version_path(reference))?;
+        match fs::remove_file(self.bundle_version_path(reference)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(path) = self.legacy_bundle_path(reference)?
+            && read_version(&path, reference, true)?.is_some()
+        {
+            fs::remove_file(path)?;
+        }
         Ok(BundleDeletion::Deleted)
     }
 
@@ -251,9 +257,86 @@ impl Workspace {
 
     fn bundle_version_path(&self, reference: &BundleReference) -> PathBuf {
         self.bundles_path()
-            .join(reference.id.to_string())
-            .join(format!("{}.json", reference.version))
+            .join(format!("{}.json", storage_key(reference)))
     }
+
+    fn legacy_bundle_path(&self, reference: &BundleReference) -> io::Result<Option<PathBuf>> {
+        let directory = self.bundles_path().join(reference.id.to_string());
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let expected = format!("{}.json", reference.version);
+        // Enumerating real files avoids opening reserved Windows device names such as NUL.json.
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| {
+                if cfg!(windows) {
+                    name.eq_ignore_ascii_case(&expected)
+                } else {
+                    name == expected
+                }
+            }) && entry.file_type()?.is_file()
+            {
+                return Ok(Some(entry.path()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn read_version(
+    path: &Path,
+    reference: &BundleReference,
+    legacy: bool,
+) -> io::Result<Option<BundleVersion>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata: BundleVersion = serde_json::from_reader(io::BufReader::new(file))?;
+    if metadata.reference == *reference {
+        return Ok(Some(metadata));
+    }
+    if legacy
+        && metadata.reference.id == reference.id
+        && metadata
+            .reference
+            .version
+            .eq_ignore_ascii_case(&reference.version)
+    {
+        // Another case-distinct version can occupy the legacy path on Windows.
+        return Ok(None);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "stored Bundle reference does not match its record path",
+    ))
+}
+
+/// Encodes version bytes with a lowercase alphabet so case-insensitive filesystems retain identity.
+pub(crate) fn storage_key(reference: &BundleReference) -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+    // An underscore cannot begin a valid legacy version, keeping the two namespaces disjoint.
+    let mut encoded = String::from("_v-");
+    let mut bits = 0u32;
+    let mut count = 0;
+    for byte in reference.version.bytes() {
+        bits = (bits << 8) | u32::from(byte);
+        count += 8;
+        while count >= 5 {
+            count -= 5;
+            encoded.push(ALPHABET[((bits >> count) & 31) as usize] as char);
+        }
+    }
+    if count > 0 {
+        encoded.push(ALPHABET[((bits << (5 - count)) & 31) as usize] as char);
+    }
+    // At most 205 encoded characters for a 128-byte version, below Windows component limits.
+    format!("{}/{encoded}", reference.id)
 }
 
 fn experience_references_bundle(experience: &Experience, reference: &BundleReference) -> bool {
@@ -268,7 +351,7 @@ fn experience_references_bundle(experience: &Experience, reference: &BundleRefer
         })
 }
 
-fn record_ids(directory: &Path) -> io::Result<Vec<Uuid>> {
+fn record_ids<T: std::str::FromStr>(directory: &Path) -> io::Result<Vec<T>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -284,7 +367,7 @@ fn record_ids(directory: &Path) -> io::Result<Vec<Uuid>> {
             let id = path
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .and_then(|name| Uuid::parse_str(name).ok())
+                .and_then(|name| name.parse().ok())
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid evidence record path")
                 })?;

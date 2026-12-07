@@ -3,11 +3,10 @@
 use std::io;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     Applicability, BundleReference, Experience, ExperienceDraft, ExperienceId, FeedbackCategory,
-    FeedbackId, FeedbackTriage, LifecycleState, Review, Workspace,
+    FeedbackId, FeedbackTriage, LifecycleState, Review, RevisionId, Workspace,
 };
 
 /// Eight meaningful changes preserve recent causality without an indefinite edit log.
@@ -16,9 +15,6 @@ pub const MAX_REVISION_RECORDS: usize = 8;
 pub const MAX_STABLE_SNAPSHOTS: usize = 2;
 /// Each reason or summary is limited to 1 KiB; full evidence belongs in Feedback.
 pub const MAX_REVISION_TEXT_BYTES: usize = 1024;
-
-/// Stable identity of a meaningful revision and its optional pre-change snapshot.
-pub type RevisionId = Uuid;
 
 /// Maintainer-supplied explanation of a meaningful change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

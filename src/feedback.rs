@@ -3,17 +3,14 @@
 use std::{fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    BundleReference, ExperienceId, RetrievalTrace, RetrievalTraceId, UsageInputs, Workspace,
+    BundleReference, ExperienceId, FeedbackId, RetrievalTrace, RetrievalTraceId, UsageInputs,
+    Workspace,
 };
 
 /// Maximum compact observations included per Experience in lookup or retrieval.
 pub const MAX_RECENT_FEEDBACK: usize = 5;
-
-/// Stable identity of a contextual Feedback report.
-pub type FeedbackId = Uuid;
 
 /// Submitted cause of an observation, independent of later triage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,12 +238,7 @@ impl Workspace {
         let experience = self.read(draft.experience_id)?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "unknown Feedback Experience")
         })?;
-        if draft.analysis_context.trim().is_empty() || draft.observation.trim().is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Feedback requires analysis context and an observation",
-            ));
-        }
+        validate_submission(&draft.analysis_context, &draft.observation).map_err(input_error)?;
         let mut bundle_references = experience.bundle_references;
         if let Some(id) = draft.trace_id {
             let trace = self.read_retrieval_trace(id)?.ok_or_else(|| {
@@ -271,21 +263,9 @@ impl Workspace {
                 .map(|bundle| bundle.reference.clone())
                 .collect();
         }
-        if let Some(result) = &draft.external_result {
-            if !bundle_references.contains(&result.reference) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "external result must reference a Bundle pinned in the reported context",
-                ));
-            }
-            if result.runner.trim().is_empty() || result.diagnostics.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "external result requires runner identity and diagnostics",
-                ));
-            }
-        }
-        let id = Uuid::new_v4();
+        validate_external_result(&bundle_references, draft.external_result.as_ref())
+            .map_err(input_error)?;
+        let id = FeedbackId::new_v4();
         let feedback = Feedback {
             id,
             sequence: self.feedback_summary(draft.experience_id)?.total + 1,
@@ -298,12 +278,7 @@ impl Workspace {
             external_result: draft.external_result,
             bundle_references,
             triage: FeedbackTriage::Reported,
-            maintenance_event: (draft.outcome != FeedbackOutcome::Helpful).then_some(
-                MaintenanceEvent {
-                    feedback_id: id,
-                    experience_id: draft.experience_id,
-                },
-            ),
+            maintenance_event: maintenance_event(id, draft.experience_id, draft.outcome),
         };
         self.persist_feedback(&feedback, true)?;
         Ok(feedback)
@@ -331,30 +306,10 @@ impl Workspace {
         let mut feedback = self
             .read_feedback(id)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown Feedback identity"))?;
-        let reason = match &triage {
-            FeedbackTriage::Reported => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "triage requires a diagnosis and reason",
-                ));
-            }
-            FeedbackTriage::Confirmed { reason } | FeedbackTriage::Unresolved { reason } => reason,
-            FeedbackTriage::Reclassified { category, reason } => {
-                if *category == feedback.initial_category {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "reclassification must differ from the initial category",
-                    ));
-                }
-                reason
-            }
-        };
-        if reason.trim().is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "triage requires a nonempty reason",
-            ));
+        if triage == FeedbackTriage::Reported {
+            return Err(input_error("triage requires a diagnosis and reason"));
         }
+        validate_triage(feedback.initial_category, &triage).map_err(input_error)?;
         feedback.triage = triage;
         self.persist_feedback(&feedback, false)?;
         Ok(feedback)
@@ -445,22 +400,18 @@ impl Workspace {
         let path = self.feedback_path(feedback.id);
         let directory = path.parent().unwrap();
         fs::create_dir_all(directory)?;
-        let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(pending.as_file_mut(), feedback)?;
-        pending.as_file().sync_all()?;
+        let pending = crate::atomic_json::PreparedJson::prepare(&path, feedback)?;
         let summary_path = self.feedback_summary_path(feedback.experience_id);
         fs::create_dir_all(summary_path.parent().unwrap())?;
         let marker = summary_path.with_extension("dirty");
         // The report is authoritative. A durable marker prevents ranking from silently
         // using stale counts if publication succeeds but the summary update is interrupted.
         fs::File::create(&marker)?.sync_all()?;
-        if create {
-            pending
-                .persist_noclobber(path)
-                .map_err(|error| error.error)?;
+        pending.publish(if create {
+            crate::atomic_json::Publication::Create
         } else {
-            pending.persist(path).map_err(|error| error.error)?;
-        }
+            crate::atomic_json::Publication::Replace
+        })?;
         summary.record(feedback, create);
         self.persist_feedback_summary(feedback.experience_id, summary)?;
         fs::remove_file(marker)?;
@@ -473,16 +424,14 @@ impl Workspace {
         summary: FeedbackSummary,
     ) -> io::Result<()> {
         let path = self.feedback_summary_path(id);
-        let mut pending = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        serde_json::to_writer(
-            pending.as_file_mut(),
+        crate::atomic_json::write(
+            &path,
             &StoredFeedbackSummary {
                 experience_id: id,
                 summary,
             },
+            crate::atomic_json::Publication::Replace,
         )?;
-        pending.as_file().sync_all()?;
-        pending.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
 
@@ -504,7 +453,7 @@ impl Workspace {
                 let id = path
                     .file_stem()
                     .and_then(|name| name.to_str())
-                    .and_then(|name| Uuid::parse_str(name).ok())
+                    .and_then(|name| ExperienceId::parse_str(name).ok())
                     .ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
@@ -519,7 +468,7 @@ impl Workspace {
         }
         // Recovery scans reports only after an interrupted write, never per retrieval candidate.
         let records = self
-            .feedback_path(Uuid::nil())
+            .feedback_path(FeedbackId::nil())
             .parent()
             .unwrap()
             .to_path_buf();
@@ -534,7 +483,7 @@ impl Workspace {
                     let id = path
                         .file_stem()
                         .and_then(|name| name.to_str())
-                        .and_then(|name| Uuid::parse_str(name).ok())
+                        .and_then(|name| FeedbackId::parse_str(name).ok())
                         .ok_or_else(|| {
                             io::Error::new(io::ErrorKind::InvalidData, "invalid Feedback filename")
                         })?;
@@ -555,4 +504,74 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+fn input_error(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn validate_submission(context: &str, observation: &str) -> Result<(), &'static str> {
+    if context.trim().is_empty() || observation.trim().is_empty() {
+        return Err("Feedback requires analysis context and an observation");
+    }
+    Ok(())
+}
+
+fn validate_triage(initial: FeedbackCategory, triage: &FeedbackTriage) -> Result<(), &'static str> {
+    let reason = match triage {
+        FeedbackTriage::Reported => return Ok(()),
+        FeedbackTriage::Confirmed { reason } | FeedbackTriage::Unresolved { reason } => reason,
+        FeedbackTriage::Reclassified { category, reason } => {
+            if *category == initial {
+                return Err("reclassification must differ from the initial category");
+            }
+            reason
+        }
+    };
+    if reason.trim().is_empty() {
+        return Err("triage requires a nonempty reason");
+    }
+    Ok(())
+}
+
+fn validate_external_result(
+    pins: &[BundleReference],
+    result: Option<&ExternalBundleResult>,
+) -> Result<(), &'static str> {
+    if let Some(result) = result {
+        if !pins.contains(&result.reference) {
+            return Err("external result must reference a Bundle pinned in the reported context");
+        }
+        if result.runner.trim().is_empty() || result.diagnostics.trim().is_empty() {
+            return Err("external result requires runner identity and diagnostics");
+        }
+    }
+    Ok(())
+}
+
+fn maintenance_event(
+    feedback_id: FeedbackId,
+    experience_id: ExperienceId,
+    outcome: FeedbackOutcome,
+) -> Option<MaintenanceEvent> {
+    (outcome != FeedbackOutcome::Helpful).then_some(MaintenanceEvent {
+        feedback_id,
+        experience_id,
+    })
+}
+
+/// Validates report invariants without resolving workspace graph references.
+pub(crate) fn validate_feedback(report: &Feedback) -> Result<(), &'static str> {
+    validate_submission(&report.analysis_context, &report.observation)?;
+    validate_triage(report.initial_category, &report.triage)?;
+    validate_external_result(&report.bundle_references, report.external_result.as_ref())?;
+    if report.sequence == 0 {
+        return Err("Feedback sequence must be positive");
+    }
+    if report.maintenance_event
+        != maintenance_event(report.id, report.experience_id, report.outcome)
+    {
+        return Err("Feedback maintenance event disagrees with submission");
+    }
+    Ok(())
 }
