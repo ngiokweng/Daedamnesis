@@ -4,7 +4,7 @@ use crate::ExperienceId;
 use serde::{Deserialize, Serialize};
 
 /// An originating analysis's review declaration, supplied explicitly on admission.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Review {
     /// The originating analysis has not been reviewed.
@@ -138,7 +138,7 @@ pub struct Applicability {
 }
 
 /// Proposed content and classification for a new Experience.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExperienceDraft {
     /// Method or conclusion from the originating analysis.
     pub content: String,

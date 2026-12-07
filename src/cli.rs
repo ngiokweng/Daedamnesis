@@ -28,6 +28,8 @@ enum Operation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdmissionInput {
+    #[serde(default)]
+    request_id: Option<String>,
     content: String,
     applicability: Applicability,
     tags: Vec<String>,
@@ -126,29 +128,38 @@ impl Request {
             Operation::Help => unreachable!(),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Admit(input) => {
-                let experience = workspace
-                    .admit(
-                        ExperienceDraft {
-                            content: input.content.clone(),
-                            applicability: input.applicability.clone(),
-                            tags: input.tags.clone(),
-                        },
-                        input.review.clone(),
-                    )
-                    .map_err(|error| CliError {
-                        code: if error.kind() == io::ErrorKind::InvalidInput {
-                            "invalid_input"
-                        } else {
-                            "persistence_error"
-                        },
-                        message: error.to_string(),
-                        exit: if error.kind() == io::ErrorKind::InvalidInput {
-                            2
-                        } else {
-                            1
-                        },
-                    })?;
-                Ok(json!({"experience": experience}))
+                let draft = ExperienceDraft {
+                    content: input.content.clone(),
+                    applicability: input.applicability.clone(),
+                    tags: input.tags.clone(),
+                };
+                let outcome = match &input.request_id {
+                    Some(id) => workspace.admit_identified(id, draft, input.review.clone()),
+                    None => workspace.admit(draft, input.review.clone()).map(|value| {
+                        daedamnesis::IdentifiedOutcome {
+                            value,
+                            replayed: false,
+                        }
+                    }),
+                }
+                .map_err(|error| CliError {
+                    code: if error.kind() == io::ErrorKind::AlreadyExists {
+                        "request_conflict"
+                    } else if error.kind() == io::ErrorKind::InvalidInput {
+                        "invalid_input"
+                    } else {
+                        "persistence_error"
+                    },
+                    message: error.to_string(),
+                    exit: if error.kind() == io::ErrorKind::AlreadyExists {
+                        5
+                    } else if error.kind() == io::ErrorKind::InvalidInput {
+                        2
+                    } else {
+                        1
+                    },
+                })?;
+                Ok(json!({"experience": outcome.value, "replayed": outcome.replayed}))
             }
             Operation::Read(id) => {
                 let experience = workspace
@@ -174,7 +185,7 @@ fn help() -> Value {
         "usage": "daedamnesis [--workspace PATH] COMMAND",
         "commands": [
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
-            {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID.", "input": {"content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete admitted Experience JSON record"}},
+            {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID. Optional request_id makes retries safe.", "input": {"request_id": "optional exact nonblank request string", "content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete original admitted Experience JSON record", "replayed": "true for an identical committed retry; false for a new admission"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
@@ -193,7 +204,8 @@ fn help() -> Value {
             "review_source": [ReviewSource::Human, ReviewSource::TrustedAutomation { pipeline: "nonempty pipeline name".into() }]
         },
         "review_policy": "Admission requires an explicitly reviewed originating analysis, by a human or named trusted automation. Review declarations describe external review; Daedamnesis does not perform it.",
-        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace"}
+        "identified_writes": "Supply optional request_id in admit JSON. Identifiers are exact nonblank strings scoped to the selected workspace. Retry the same operation and complete input with the same identifier after a lost response or persistence error: the original committed Experience is returned with replayed=true, even after later edits. Different operation or payload with that identifier fails as request_conflict. Use different identifiers for intentionally distinct admissions with identical content. Omit request_id to perform a new admission each time. Once committed, interrupted effects recover before later operations; an error can mean the decision committed. Local retry identities remain local and are not exported with knowledge.",
+        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict"}
     })
 }
 

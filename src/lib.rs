@@ -12,6 +12,7 @@ mod feedback;
 mod identity;
 mod interchange;
 mod maintenance;
+mod replay;
 mod retrieval;
 
 pub use bundle::*;
@@ -20,6 +21,7 @@ pub use experience::*;
 pub use feedback::*;
 pub use identity::*;
 pub use maintenance::*;
+pub use replay::IdentifiedOutcome;
 pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
@@ -170,7 +172,9 @@ impl Workspace {
     }
 
     fn session(&self) -> io::Result<WorkspaceSession> {
-        WorkspaceSession::lock(&self.root)
+        let session = WorkspaceSession::lock(&self.root)?;
+        session.recover_identified()?;
+        Ok(session)
     }
 
     /// Admits a reviewed Experience and returns its newly persisted record.
@@ -215,6 +219,11 @@ impl WorkspaceSession {
                 "workspace Experiences path must be a directory",
             ));
         }
+        self.recover_identified()?;
+        self.recover_derived()
+    }
+
+    fn recover_derived(&self) -> io::Result<()> {
         self.initialize_feedback()?;
         self.initialize_retrieval_index()
     }
