@@ -155,3 +155,69 @@ fn enforces_the_requested_zero_bound_and_rejects_excessive_result_limits() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn filters_incompatible_bundle_pins_and_preserves_exact_metadata_after_pin_changes() {
+    use daedamnesis::{BundleDraft, UsageContract};
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let published = workspace
+        .create_bundle(BundleDraft {
+            name: "Import inspection".into(),
+            version: "1".into(),
+            usage_contract: UsageContract {
+                instructions: "Run externally".into(),
+            },
+            environment: vec![],
+            compatibility: CoreFacets {
+                platform: Some(Platform::Linux),
+                ..CoreFacets::default()
+            },
+        })
+        .unwrap();
+    let experience = admit(&workspace, None, &[], &[]);
+    workspace
+        .set_bundle_references(experience.id, vec![published.reference.clone()])
+        .unwrap();
+    let query = |platform| RetrievalQuery {
+        facets: CoreFacets {
+            platform: Some(platform),
+            ..CoreFacets::default()
+        },
+        max_results: 1,
+        ..RetrievalQuery::default()
+    };
+    assert!(
+        workspace
+            .retrieve(query(Platform::Windows))
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    let response = workspace.retrieve(query(Platform::Linux)).unwrap();
+    assert_eq!(response.results[0].bundles, vec![published.clone()]);
+    assert_eq!(
+        response.results[0].factors.bundle_compatibility[0].matched_facets,
+        vec!["platform"]
+    );
+    let trace = workspace
+        .read_retrieval_trace(response.trace_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(trace.results[0].bundles, vec![published]);
+    workspace
+        .set_bundle_references(experience.id, vec![])
+        .unwrap();
+    assert!(
+        workspace
+            .retrieve(query(Platform::Windows))
+            .unwrap()
+            .results[0]
+            .bundles
+            .is_empty()
+    );
+    assert_eq!(
+        workspace.read_retrieval_trace(trace.id).unwrap().unwrap(),
+        trace
+    );
+}

@@ -5,7 +5,10 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Applicability, CoreFacets, Experience, ExperienceId, LifecycleState, Workspace};
+use crate::{
+    Applicability, BundleReference, BundleVersion, CoreFacets, Experience, ExperienceId,
+    LifecycleState, Workspace,
+};
 
 /// Maximum complete Experience records accepted in a single retrieval request.
 pub const MAX_RETRIEVAL_RESULTS: usize = 100;
@@ -45,6 +48,21 @@ pub struct RankingFactors {
     pub lifecycle: LifecycleState,
     /// Available contextual usage observations, without a universal confidence claim.
     pub usage: UsageInputs,
+    /// Compatibility of each exact Bundle pin against the supplied analysis facets.
+    pub bundle_compatibility: Vec<BundleCompatibility>,
+}
+
+/// Visible compatibility evidence for one pinned Bundle version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleCompatibility {
+    /// Exact version evaluated by the retrieval rule.
+    pub reference: BundleReference,
+    /// Compatible contexts declared by that version.
+    pub compatibility: CoreFacets,
+    /// Facets explicitly matched by the supplied query.
+    pub matched_facets: Vec<String>,
+    /// Known contradictory facets, causing exclusion.
+    pub mismatched_facets: Vec<String>,
 }
 
 /// One bounded result together with the factors that explain its position.
@@ -54,6 +72,8 @@ pub struct RetrievalResult {
     pub experience: Experience,
     /// Ranking inputs captured before the response was returned.
     pub factors: RankingFactors,
+    /// Exact pinned metadata for an external runner; no Bundle is executed.
+    pub bundles: Vec<BundleVersion>,
 }
 
 /// Bounded Experiences and the stable identity of their persisted decision context.
@@ -106,17 +126,14 @@ struct ExperienceSummary {
     applicability: Applicability,
     lifecycle: LifecycleState,
     tags: Vec<String>,
+    #[serde(default)]
+    bundles: Vec<BundleSummary>,
 }
 
-impl From<&Experience> for ExperienceSummary {
-    fn from(experience: &Experience) -> Self {
-        Self {
-            id: experience.id,
-            applicability: experience.applicability.clone(),
-            lifecycle: experience.lifecycle,
-            tags: experience.tags.clone(),
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BundleSummary {
+    reference: BundleReference,
+    compatibility: CoreFacets,
 }
 
 impl Workspace {
@@ -144,6 +161,16 @@ impl Workspace {
             if entry
                 .path()
                 .extension()
+                .is_some_and(|extension| extension == "dirty")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "retrieval index needs recovery; reopen the workspace",
+                ));
+            }
+            if entry
+                .path()
+                .extension()
                 .is_none_or(|extension| extension != "json")
             {
                 continue;
@@ -152,6 +179,20 @@ impl Workspace {
                 serde_json::from_reader(io::BufReader::new(fs::File::open(entry.path())?))?;
             let (matched_facets, mismatches) =
                 match_facets(&summary.applicability.facets, &query.facets);
+            let bundle_compatibility = summary
+                .bundles
+                .iter()
+                .map(|bundle| {
+                    let (matched_facets, mismatched_facets) =
+                        match_facets(&bundle.compatibility, &query.facets);
+                    BundleCompatibility {
+                        reference: bundle.reference.clone(),
+                        compatibility: bundle.compatibility.clone(),
+                        matched_facets,
+                        mismatched_facets,
+                    }
+                })
+                .collect::<Vec<_>>();
             let exclusions = mismatches
                 .into_iter()
                 .map(|facet| format!("facet:{facet}"))
@@ -170,6 +211,14 @@ impl Workspace {
                         .filter(|condition| !query.context.contains(condition))
                         .map(|condition| format!("condition:{condition}")),
                 )
+                .chain(bundle_compatibility.iter().flat_map(|bundle| {
+                    bundle.mismatched_facets.iter().map(|facet| {
+                        format!(
+                            "bundle:{}@{}:{facet}",
+                            bundle.reference.id, bundle.reference.version
+                        )
+                    })
+                }))
                 .collect::<Vec<_>>();
             let factors = RankingFactors {
                 matched_facets,
@@ -188,6 +237,7 @@ impl Workspace {
                     .collect(),
                 lifecycle: summary.lifecycle,
                 usage: self.usage_inputs(summary.id)?,
+                bundle_compatibility,
             };
             diagnostics.push(CandidateTrace {
                 experience_id: summary.id,
@@ -219,6 +269,18 @@ impl Workspace {
                     )
                 })?;
                 Ok(RetrievalResult {
+                    bundles: experience
+                        .bundle_references
+                        .iter()
+                        .map(|reference| {
+                            self.read_bundle(reference)?.ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "Experience references a missing Bundle version",
+                                )
+                            })
+                        })
+                        .collect::<io::Result<Vec<_>>>()?,
                     experience,
                     factors,
                 })
@@ -231,7 +293,7 @@ impl Workspace {
             candidates: diagnostics,
             results: results.clone(),
             rule_version: "applicability-1".into(),
-            index_version: "experience-summary-1".into(),
+            index_version: "experience-summary-2".into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
         fs::create_dir_all(&directory)?;
@@ -274,11 +336,39 @@ impl Workspace {
         let directory = self.experiences.parent().unwrap().join("retrieval-index");
         fs::create_dir_all(&directory)?;
         let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
-        serde_json::to_writer(pending.as_file_mut(), &ExperienceSummary::from(experience))?;
+        let bundles = experience
+            .bundle_references
+            .iter()
+            .map(|reference| {
+                let bundle = self.read_bundle(reference)?.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Experience references a missing Bundle version",
+                    )
+                })?;
+                Ok(BundleSummary {
+                    reference: reference.clone(),
+                    compatibility: bundle.compatibility,
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let summary = ExperienceSummary {
+            id: experience.id,
+            applicability: experience.applicability.clone(),
+            lifecycle: experience.lifecycle,
+            tags: experience.tags.clone(),
+            bundles,
+        };
+        serde_json::to_writer(pending.as_file_mut(), &summary)?;
         pending.as_file().sync_all()?;
         pending
             .persist(directory.join(format!("{}.json", experience.id)))
             .map_err(|error| error.error)?;
+        match fs::remove_file(directory.join(format!("{}.dirty", experience.id))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -298,8 +388,32 @@ impl Workspace {
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "invalid Experience filename")
                     })?;
-                if !directory.join(format!("{id}.json")).exists() {
+                if !directory.join(format!("{id}.json")).exists()
+                    || directory.join(format!("{id}.dirty")).exists()
+                {
                     self.refresh_retrieval_summary(&self.read(id)?.unwrap())?;
+                }
+            }
+        }
+        // Admission can be interrupted after invalidation and before publishing its record.
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "dirty")
+            {
+                let id = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| Uuid::parse_str(name).ok())
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid retrieval recovery marker",
+                        )
+                    })?;
+                if !self.experience_path(id).exists() {
+                    fs::remove_file(path)?;
                 }
             }
         }

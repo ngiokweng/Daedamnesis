@@ -137,12 +137,7 @@ impl Workspace {
             }
         }
         experience.bundle_references = references;
-        let mut pending = tempfile::NamedTempFile::new_in(&self.experiences)?;
-        serde_json::to_writer(pending.as_file_mut(), &experience)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist(self.experience_path(id))
-            .map_err(|error| error.error)?;
+        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 
