@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 mod bundle;
 mod experience;
+mod retrieval;
 
 pub use bundle::*;
 pub use experience::*;
+pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
 pub struct Workspace {
@@ -31,7 +33,9 @@ impl Workspace {
                 "workspace Experiences path must be a directory",
             ));
         }
-        Ok(Self { experiences })
+        let workspace = Self { experiences };
+        workspace.initialize_retrieval_index()?;
+        Ok(workspace)
     }
 
     /// Admits a reviewed Experience and returns its newly persisted record.
@@ -72,13 +76,7 @@ impl Workspace {
             bundle_references: Vec::new(),
         };
 
-        // A reader must only see a complete record, even if the write is interrupted.
-        let mut pending = tempfile::NamedTempFile::new_in(&self.experiences)?;
-        serde_json::to_writer(pending.as_file_mut(), &experience)?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist_noclobber(self.experience_path(experience.id))
-            .map_err(|error| error.error)?;
+        self.persist_experience(&experience, true)?;
         Ok(experience)
     }
 
@@ -101,6 +99,32 @@ impl Workspace {
 
     fn experience_path(&self, id: ExperienceId) -> PathBuf {
         self.experiences.join(format!("{id}.json"))
+    }
+
+    /// Persists a new or replacement record, leaving a recovery marker until its index is current.
+    pub(crate) fn persist_experience(
+        &self,
+        experience: &Experience,
+        create: bool,
+    ) -> io::Result<()> {
+        // Invalidation must precede content replacement: a failed index write must never
+        // allow retrieval to silently rank an Experience using its previous Applicability.
+        let mut pending = tempfile::NamedTempFile::new_in(&self.experiences)?;
+        serde_json::to_writer(pending.as_file_mut(), experience)?;
+        pending.as_file().sync_all()?;
+        let directory = self.experiences.parent().unwrap().join("retrieval-index");
+        fs::create_dir_all(&directory)?;
+        fs::File::create(directory.join(format!("{}.dirty", experience.id)))?.sync_all()?;
+        if create {
+            pending
+                .persist_noclobber(self.experience_path(experience.id))
+                .map_err(|error| error.error)?;
+        } else {
+            pending
+                .persist(self.experience_path(experience.id))
+                .map_err(|error| error.error)?;
+        }
+        self.refresh_retrieval_summary(experience)
     }
 }
 
