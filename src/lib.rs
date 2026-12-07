@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 mod bundle;
 mod experience;
+mod feedback;
 mod retrieval;
 
 pub use bundle::*;
 pub use experience::*;
+pub use feedback::*;
 pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
@@ -34,6 +36,7 @@ impl Workspace {
             ));
         }
         let workspace = Self { experiences };
+        workspace.initialize_feedback()?;
         workspace.initialize_retrieval_index()?;
         Ok(workspace)
     }
