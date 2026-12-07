@@ -221,3 +221,58 @@ fn filters_incompatible_bundle_pins_and_preserves_exact_metadata_after_pin_chang
         trace
     );
 }
+
+#[test]
+fn opens_legacy_structured_trace_archives_without_requiring_lexical_fields() {
+    let original = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(original.path()).unwrap();
+    let experience = admit(&workspace, None, &["imports"], &[]);
+    let response = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&workspace.export().unwrap()).unwrap();
+    let trace = &mut legacy["traces"][0];
+    assert!(trace.get("keywords").is_none());
+    assert!(trace.get("normalized_keywords").is_none());
+    assert!(
+        trace["results"][0]["factors"]
+            .get("keyword_matches")
+            .is_none()
+    );
+    trace["rule_version"] = serde_json::json!("applicability-4");
+    trace["index_version"] = serde_json::json!("experience-summary-2");
+    let imported = tempfile::tempdir().unwrap();
+    Workspace::initialize(imported.path())
+        .unwrap()
+        .import(&serde_json::to_vec(&legacy).unwrap())
+        .unwrap();
+    let reopened = Workspace::open(imported.path()).unwrap();
+    let captured = reopened
+        .read_retrieval_trace(response.trace_id)
+        .unwrap()
+        .unwrap();
+    assert!(captured.keywords.is_empty());
+    assert!(captured.results[0].factors.keyword_matches.is_empty());
+    assert_eq!(captured.results[0].experience, experience);
+    let lexical = reopened
+        .retrieve_keywords(daedamnesis::KeywordRetrievalQuery {
+            keywords: vec!["import".into()],
+            context: RetrievalQuery {
+                max_results: 1,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(lexical.results[0].experience_id, experience.id);
+    assert_eq!(
+        reopened
+            .read_retrieval_trace(response.trace_id)
+            .unwrap()
+            .unwrap(),
+        captured
+    );
+}

@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use daedamnesis::{
-    AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, ExperienceDraft, ExperienceId,
-    Platform, Review, ReviewSource, Toolchain, Workspace,
+    AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, CoreFacets,
+    DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, KeywordRetrievalQuery, Platform,
+    RetrievalQuery, Review, ReviewSource, Toolchain, Workspace,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,7 @@ enum Operation {
     Open,
     Read(ExperienceId),
     Admit(AdmissionInput),
+    Retrieve(RetrievalInput),
 }
 
 #[derive(Deserialize)]
@@ -32,6 +34,25 @@ struct AdmissionInput {
     applicability: Applicability,
     tags: Vec<String>,
     review: Review,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetrievalInput {
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
+    facets: CoreFacets,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    context: Vec<String>,
+    #[serde(default = "default_result_limit")]
+    max_results: usize,
+}
+
+fn default_result_limit() -> usize {
+    DEFAULT_RETRIEVAL_RESULTS
 }
 
 struct CliError {
@@ -82,6 +103,11 @@ impl Request {
                     ))
                 })?,
             ),
+            (Some("retrieve"), 1) => Operation::Retrieve(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!("retrieve requires a JSON query on stdin: {error}"))
+                })?,
+            ),
             (Some("read"), 2) => {
                 let id = positional[1]
                     .to_str()
@@ -91,7 +117,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, or read EXPERIENCE_ID; use --help for command details",
+                    "expected init, open, admit, retrieve, or read EXPERIENCE_ID; use --help for command details",
                 ));
             }
         };
@@ -150,6 +176,32 @@ impl Request {
                     })?;
                 Ok(json!({"experience": experience}))
             }
+            Operation::Retrieve(input) => {
+                let result = workspace
+                    .retrieve_keywords(KeywordRetrievalQuery {
+                        keywords: input.keywords.clone(),
+                        context: RetrievalQuery {
+                            facets: input.facets.clone(),
+                            tags: input.tags.clone(),
+                            context: input.context.clone(),
+                            max_results: input.max_results,
+                        },
+                    })
+                    .map_err(|error| CliError {
+                        code: if error.kind() == io::ErrorKind::InvalidInput {
+                            "invalid_input"
+                        } else {
+                            "persistence_error"
+                        },
+                        exit: if error.kind() == io::ErrorKind::InvalidInput {
+                            2
+                        } else {
+                            1
+                        },
+                        message: error.to_string(),
+                    })?;
+                Ok(json!(result))
+            }
             Operation::Read(id) => {
                 let experience = workspace
                     .read(*id)
@@ -175,11 +227,13 @@ fn help() -> Value {
         "commands": [
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
             {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID.", "input": {"content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete admitted Experience JSON record"}},
+            {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
-        "input": "admit reads one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "input": "admit and retrieve read one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
         "values": {
