@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod applicability;
 mod atomic_json;
 mod bundle;
 mod conflict;
@@ -17,6 +18,7 @@ mod replay;
 mod retrieval;
 mod state;
 
+pub use applicability::ReviewedSplit;
 pub use bundle::*;
 pub use conflict::*;
 pub use experience::*;

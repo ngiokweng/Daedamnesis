@@ -144,6 +144,20 @@ impl WorkspaceSession {
         distinct_knowledge: String,
         context: RevisionContext,
     ) -> io::Result<Experience> {
+        let experience =
+            self.prepare_split_experience(source_id, draft, review, distinct_knowledge, context)?;
+        self.persist_experience(&experience, true)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_split_experience(
+        &self,
+        source_id: ExperienceId,
+        draft: ExperienceDraft,
+        review: Review,
+        distinct_knowledge: String,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
         let source = self.require_experience(source_id)?;
         let category = self.validate_revision_context(source_id, &context)?;
         let Some(
@@ -173,7 +187,6 @@ impl WorkspaceSession {
             context,
             feedback_category: category,
         });
-        self.persist_experience(&experience, true)?;
         Ok(experience)
     }
 
@@ -323,6 +336,17 @@ impl WorkspaceSession {
         applicability: Applicability,
         context: RevisionContext,
     ) -> io::Result<Experience> {
+        let experience = self.prepare_narrow_applicability(id, applicability, context)?;
+        self.persist_experience(&experience, false)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_narrow_applicability(
+        &self,
+        id: ExperienceId,
+        applicability: Applicability,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
         let mut experience = self.require_experience(id)?;
         let category = self.validate_revision_context(id, &context)?;
         if category != Some(FeedbackCategory::ApplicabilityMismatch) {
@@ -344,7 +368,6 @@ impl WorkspaceSession {
             context,
             category,
         );
-        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 
