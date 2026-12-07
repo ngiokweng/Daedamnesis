@@ -1,6 +1,7 @@
 //! Command parsing and JSON adaptation for the Workspace application service.
 
 mod feedback;
+mod historical;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -33,6 +34,7 @@ enum Operation {
     Read(ExperienceId),
     Admit(AdmissionInput),
     Retrieve(RetrievalInput),
+    FullRead(historical::Input),
     Feedback(feedback::Command),
     UpdateContent(ContentUpdateInput),
 }
@@ -130,6 +132,7 @@ impl Request {
                 1,
             ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
             (Some("init"), 1) => Operation::Initialize,
+            (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("open"), 1) => Operation::Open,
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
             (Some("update-content"), 1) => Operation::UpdateContent(
@@ -158,7 +161,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
                 ));
             }
         };
@@ -195,6 +198,7 @@ impl Request {
             Operation::Lifecycle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
+            Operation::FullRead(input) => input.execute(&workspace),
             Operation::UpdateContent(input) => {
                 let outcome = workspace
                     .update_content_identified(
@@ -309,12 +313,14 @@ fn help() -> Value {
             {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
+            {"usage": "full-read", "description": "Read the original complete retrieved result using trace_id and experience_id JSON on stdin; current status is separate. See historical_reads for input, output and errors."},
             {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
             {"usage": "lifecycle | history | revision | snapshot | recover-snapshot", "description": "Reasoned lifecycle transitions and bounded history inspection/recovery from JSON on stdin; see lifecycle_history for full input shapes and retry semantics."},
             {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
         "bundles": bundles::help(),
+        "historical_reads": historical::help(),
         "lifecycle_history": lifecycle::help(),
         "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
