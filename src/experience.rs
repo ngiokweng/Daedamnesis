@@ -4,7 +4,8 @@ use crate::ExperienceId;
 use serde::{Deserialize, Serialize};
 
 /// An originating analysis's review declaration, supplied explicitly on admission.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Review {
     /// The originating analysis has not been reviewed.
     Unreviewed,
@@ -112,6 +113,7 @@ pub enum AnalysisStage {
 
 /// Controlled classification dimensions. An absent facet imposes no condition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CoreFacets {
     /// Analysis domain.
     pub domain: Option<AnalysisDomain>,
@@ -127,6 +129,7 @@ pub struct CoreFacets {
 
 /// Context in which the Experience applies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Applicability {
     /// Structured dimensions of the analysis context.
     pub facets: CoreFacets,

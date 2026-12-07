@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use daedamnesis::{
-    AnalysisDomain, AnalysisStage, ArtifactFormat, ExperienceId, Platform, ReviewSource, Toolchain,
-    Workspace,
+    AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, ExperienceDraft, ExperienceId,
+    Platform, Review, ReviewSource, Toolchain, Workspace,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 struct Request {
@@ -21,6 +22,16 @@ enum Operation {
     Initialize,
     Open,
     Read(ExperienceId),
+    Admit(AdmissionInput),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionInput {
+    content: String,
+    applicability: Applicability,
+    tags: Vec<String>,
+    review: Review,
 }
 
 struct CliError {
@@ -64,6 +75,13 @@ impl Request {
             (Some("help" | "--help" | "-h"), 1) => Operation::Help,
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
+            (Some("admit"), 1) => Operation::Admit(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!(
+                        "admit requires a JSON submission on stdin: {error}"
+                    ))
+                })?,
+            ),
             (Some("read"), 2) => {
                 let id = positional[1]
                     .to_str()
@@ -73,7 +91,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, or read EXPERIENCE_ID; use --help for command details",
+                    "expected init, open, admit, or read EXPERIENCE_ID; use --help for command details",
                 ));
             }
         };
@@ -95,7 +113,7 @@ impl Request {
         if matches!(self.operation, Operation::Help) {
             return Ok(help());
         }
-        let workspace = match self.operation {
+        let workspace = match &self.operation {
             Operation::Initialize => Workspace::initialize(&self.path),
             _ => Workspace::open(&self.path),
         }
@@ -104,12 +122,37 @@ impl Request {
             message: error.to_string(),
             exit: 4,
         })?;
-        match self.operation {
+        match &self.operation {
             Operation::Help => unreachable!(),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
+            Operation::Admit(input) => {
+                let experience = workspace
+                    .admit(
+                        ExperienceDraft {
+                            content: input.content.clone(),
+                            applicability: input.applicability.clone(),
+                            tags: input.tags.clone(),
+                        },
+                        input.review.clone(),
+                    )
+                    .map_err(|error| CliError {
+                        code: if error.kind() == io::ErrorKind::InvalidInput {
+                            "invalid_input"
+                        } else {
+                            "persistence_error"
+                        },
+                        message: error.to_string(),
+                        exit: if error.kind() == io::ErrorKind::InvalidInput {
+                            2
+                        } else {
+                            1
+                        },
+                    })?;
+                Ok(json!({"experience": experience}))
+            }
             Operation::Read(id) => {
                 let experience = workspace
-                    .read(id)
+                    .read(*id)
                     .map_err(|error| CliError {
                         code: "persistence_error",
                         message: error.to_string(),
@@ -131,11 +174,12 @@ fn help() -> Value {
         "usage": "daedamnesis [--workspace PATH] COMMAND",
         "commands": [
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
+            {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID.", "input": {"content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete admitted Experience JSON record"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
-        "input": "Commands take arguments as shown; they do not prompt or read stdin.",
+        "input": "admit reads one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
         "values": {

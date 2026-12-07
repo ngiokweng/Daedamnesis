@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Applicability, BundleReference, BundleVersion, CoreFacets, Experience, ExperienceId,
-    LifecycleState, RetrievalTraceId, Workspace,
+    LifecycleState, RetrievalTraceId, WorkspaceSession,
 };
 
 /// Maximum complete Experience records accepted in a single retrieval request.
@@ -138,12 +138,8 @@ struct BundleSummary {
     compatibility: CoreFacets,
 }
 
-impl Workspace {
-    /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
-    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
-    /// with stable identity breaking ties.
-    /// Deprecated records remain discoverable; retired records are available through `read` and traces.
-    pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
+impl WorkspaceSession {
+    pub(crate) fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
         if query.max_results > MAX_RETRIEVAL_RESULTS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -352,8 +348,10 @@ impl Workspace {
         })
     }
 
-    /// Reads preserved decision evidence by identity, or returns no trace for an unknown identity.
-    pub fn read_retrieval_trace(&self, id: RetrievalTraceId) -> io::Result<Option<RetrievalTrace>> {
+    pub(crate) fn read_retrieval_trace(
+        &self,
+        id: RetrievalTraceId,
+    ) -> io::Result<Option<RetrievalTrace>> {
         let path = self
             .experiences
             .parent()
@@ -504,4 +502,19 @@ pub(crate) fn match_facets(
     facet!(toolchain);
     facet!(stage);
     (matched, mismatches)
+}
+
+impl crate::Workspace {
+    /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
+    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
+    /// with stable identity breaking ties.
+    /// Deprecated records remain discoverable; retired records are available through `read` and traces.
+    pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
+        self.session()?.retrieve(query)
+    }
+
+    /// Reads preserved decision evidence by identity, or returns no trace for an unknown identity.
+    pub fn read_retrieval_trace(&self, id: RetrievalTraceId) -> io::Result<Option<RetrievalTrace>> {
+        self.session()?.read_retrieval_trace(id)
+    }
 }

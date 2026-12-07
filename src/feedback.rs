@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BundleReference, ExperienceId, FeedbackId, RetrievalTrace, RetrievalTraceId, UsageInputs,
-    Workspace,
+    WorkspaceSession,
 };
 
 /// Maximum compact observations included per Experience in lookup or retrieval.
@@ -232,9 +232,8 @@ impl FeedbackSummary {
     }
 }
 
-impl Workspace {
-    /// Validates and persists a contextual report, without modifying its Experience.
-    pub fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
+impl WorkspaceSession {
+    pub(crate) fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
         let experience = self.read(draft.experience_id)?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "unknown Feedback Experience")
         })?;
@@ -284,8 +283,7 @@ impl Workspace {
         Ok(feedback)
     }
 
-    /// Returns a complete report by identity, or no record if it is unknown.
-    pub fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
+    pub(crate) fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
         let file = match fs::File::open(self.feedback_path(id)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -301,8 +299,11 @@ impl Workspace {
         Ok(Some(feedback))
     }
 
-    /// Records a reasoned diagnosis without changing any submitted field or underlying knowledge.
-    pub fn triage_feedback(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
+    pub(crate) fn triage_feedback(
+        &self,
+        id: FeedbackId,
+        triage: FeedbackTriage,
+    ) -> io::Result<Feedback> {
         let mut feedback = self
             .read_feedback(id)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown Feedback identity"))?;
@@ -315,8 +316,10 @@ impl Workspace {
         Ok(feedback)
     }
 
-    /// Returns a report and its immutable Retrieval Trace; never reruns retrieval to infer a cause.
-    pub fn feedback_diagnostics(&self, id: FeedbackId) -> io::Result<Option<FeedbackDiagnostics>> {
+    pub(crate) fn feedback_diagnostics(
+        &self,
+        id: FeedbackId,
+    ) -> io::Result<Option<FeedbackDiagnostics>> {
         let Some(feedback) = self.read_feedback(id)? else {
             return Ok(None);
         };
@@ -334,8 +337,7 @@ impl Workspace {
         Ok(Some(FeedbackDiagnostics { feedback, trace }))
     }
 
-    /// Returns bounded recent observations and outcome counts for an existing Experience.
-    pub fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
+    pub(crate) fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
         if self.read(id)?.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -574,4 +576,31 @@ pub(crate) fn validate_feedback(report: &Feedback) -> Result<(), &'static str> {
         return Err("Feedback maintenance event disagrees with submission");
     }
     Ok(())
+}
+
+impl crate::Workspace {
+    /// Validates and persists a contextual report, without modifying its Experience.
+    pub fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
+        self.session()?.submit_feedback(draft)
+    }
+
+    /// Returns a complete report by identity, or no record if it is unknown.
+    pub fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
+        self.session()?.read_feedback(id)
+    }
+
+    /// Records a reasoned diagnosis without changing any submitted field or underlying knowledge.
+    pub fn triage_feedback(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
+        self.session()?.triage_feedback(id, triage)
+    }
+
+    /// Returns a report and its immutable Retrieval Trace; never reruns retrieval to infer a cause.
+    pub fn feedback_diagnostics(&self, id: FeedbackId) -> io::Result<Option<FeedbackDiagnostics>> {
+        self.session()?.feedback_diagnostics(id)
+    }
+
+    /// Returns bounded recent observations and outcome counts for an existing Experience.
+    pub fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
+        self.session()?.feedback_summary(id)
+    }
 }

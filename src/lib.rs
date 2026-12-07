@@ -23,34 +23,24 @@ pub use maintenance::*;
 pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences and independently versioned Bundle metadata.
+///
+/// Operations serialize across threads and local processes sharing the canonical workspace
+/// root. Each operation holds an exclusive operating-system lock through validation and
+/// publication, including derived writes and recovery on open. The lock releases on return
+/// or process exit. Reopen after a failed write to recover interrupted derived updates.
 pub struct Workspace {
-    experiences: PathBuf,
+    root: PathBuf,
 }
 
-impl Workspace {
-    /// Initializes a workspace at the given path, preserving any existing Experiences.
-    pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {
-        fs::create_dir_all(path.as_ref().join("experiences"))?;
-        Self::open(path)
-    }
+// Domain operations can call one another only within this already guarded session.
+// A fresh file handle per session also serializes independent handles in one process.
+struct WorkspaceSession {
+    experiences: PathBuf,
+    _lock: fs::File,
+}
 
-    /// Opens an initialized workspace at the given path.
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let experiences = path.as_ref().join("experiences").canonicalize()?;
-        if !experiences.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "workspace Experiences path must be a directory",
-            ));
-        }
-        let workspace = Self { experiences };
-        workspace.initialize_feedback()?;
-        workspace.initialize_retrieval_index()?;
-        Ok(workspace)
-    }
-
-    /// Admits a reviewed Experience and returns its newly persisted record.
-    pub fn admit(&self, draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
+impl WorkspaceSession {
+    pub(crate) fn admit(&self, draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
         let experience = Self::prepare_experience(draft, review)?;
         self.persist_experience(&experience, true)?;
         Ok(experience)
@@ -75,6 +65,12 @@ impl Workspace {
                 ));
             }
         };
+        if draft.content.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Experience content must not be blank",
+            ));
+        }
         for tag in &draft.tags {
             if !valid_tag(tag) {
                 return Err(io::Error::new(
@@ -99,15 +95,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Returns the current record for an Experience, or no record if the identity is unknown.
-    ///
-    /// Identities from other domains cannot address an Experience:
-    /// ```compile_fail
-    /// use daedamnesis::{BundleId, Workspace};
-    /// let workspace = Workspace::initialize("workspace").unwrap();
-    /// workspace.read(BundleId::new_v4());
-    /// ```
-    pub fn read(&self, id: ExperienceId) -> io::Result<Option<Experience>> {
+    pub(crate) fn read(&self, id: ExperienceId) -> io::Result<Option<Experience>> {
         let file = match fs::File::open(self.experience_path(id)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -155,4 +143,79 @@ fn valid_tag(tag: &str) -> bool {
         && tag
             .chars()
             .all(|character| character.is_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+impl Workspace {
+    /// Initializes a workspace at the given path, preserving existing records.
+    pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {
+        fs::create_dir_all(path.as_ref())?;
+        Self::connect(path.as_ref(), true)
+    }
+
+    /// Opens an initialized workspace and recovers interrupted derived updates under its lock.
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::connect(path.as_ref(), false)
+    }
+
+    fn connect(path: &Path, initialize: bool) -> io::Result<Self> {
+        let workspace = Self {
+            root: path.canonicalize()?,
+        };
+        let session = WorkspaceSession::lock(&workspace.root)?;
+        if initialize {
+            fs::create_dir_all(&session.experiences)?;
+        }
+        session.recover()?;
+        Ok(workspace)
+    }
+
+    fn session(&self) -> io::Result<WorkspaceSession> {
+        WorkspaceSession::lock(&self.root)
+    }
+
+    /// Admits a reviewed Experience and returns its newly persisted record.
+    pub fn admit(&self, draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
+        self.session()?.admit(draft, review)
+    }
+
+    /// Returns the current record for an Experience, or no record if the identity is unknown.
+    ///
+    /// Identities from other domains cannot address an Experience:
+    /// ```compile_fail
+    /// use daedamnesis::{BundleId, Workspace};
+    /// let workspace = Workspace::initialize("workspace").unwrap();
+    /// workspace.read(BundleId::new_v4());
+    /// ```
+    pub fn read(&self, id: ExperienceId) -> io::Result<Option<Experience>> {
+        self.session()?.read(id)
+    }
+}
+
+impl WorkspaceSession {
+    fn lock(root: &Path) -> io::Result<Self> {
+        // This stable file stays outside directories replaced by import. Never unlink it:
+        // locking different underlying files would let two writers enter concurrently.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".workspace.lock"))?;
+        lock.lock()?;
+        Ok(Self {
+            experiences: root.join("experiences"),
+            _lock: lock,
+        })
+    }
+
+    fn recover(&self) -> io::Result<()> {
+        if !fs::metadata(&self.experiences)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "workspace Experiences path must be a directory",
+            ));
+        }
+        self.initialize_feedback()?;
+        self.initialize_retrieval_index()
+    }
 }

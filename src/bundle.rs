@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BundleId, CoreFacets, Experience, ExperienceId, RevisionContext, Workspace};
+use crate::{BundleId, CoreFacets, Experience, ExperienceId, RevisionContext, WorkspaceSession};
 
 /// A pinned reference to an independently published Bundle version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,17 +76,15 @@ pub enum BundleDeletion {
     Referenced(Vec<ExperienceId>),
 }
 
-impl Workspace {
-    /// Creates an independent Bundle identity and publishes its first version from `draft`.
-    pub fn create_bundle(&self, draft: BundleDraft) -> io::Result<BundleVersion> {
+impl WorkspaceSession {
+    pub(crate) fn create_bundle(&self, draft: BundleDraft) -> io::Result<BundleVersion> {
         validate_draft(&draft)?;
         let id = BundleId::new_v4();
         fs::create_dir_all(self.bundles_path().join(id.to_string()))?;
         self.publish_bundle_version(id, draft)
     }
 
-    /// Publishes a new version under an existing identity without modifying any Experience pins.
-    pub fn publish_bundle_version(
+    pub(crate) fn publish_bundle_version(
         &self,
         id: BundleId,
         draft: BundleDraft,
@@ -124,9 +122,7 @@ impl Workspace {
         Ok(metadata)
     }
 
-    /// Replaces exact pins, recording an explicit caller-requested revision with no Feedback trigger.
-    /// Use `set_bundle_references_with_revision` to supply a specific reason or classified Feedback.
-    pub fn set_bundle_references(
+    pub(crate) fn set_bundle_references(
         &self,
         id: ExperienceId,
         references: Vec<BundleReference>,
@@ -143,8 +139,10 @@ impl Workspace {
         )
     }
 
-    /// Returns exact version metadata, or `None` when the Bundle version is unknown.
-    pub fn read_bundle(&self, reference: &BundleReference) -> io::Result<Option<BundleVersion>> {
+    pub(crate) fn read_bundle(
+        &self,
+        reference: &BundleReference,
+    ) -> io::Result<Option<BundleVersion>> {
         validate_version(&reference.version)?;
         if let Some(metadata) =
             read_version(&self.bundle_version_path(reference), reference, false)?
@@ -157,8 +155,10 @@ impl Workspace {
         }
     }
 
-    /// Deletes a version only when current records, retained history, Feedback, and traces do not use it.
-    pub fn delete_bundle_version(&self, reference: &BundleReference) -> io::Result<BundleDeletion> {
+    pub(crate) fn delete_bundle_version(
+        &self,
+        reference: &BundleReference,
+    ) -> io::Result<BundleDeletion> {
         if self.read_bundle(reference)?.is_none() {
             return Ok(BundleDeletion::NotFound);
         }
@@ -411,4 +411,40 @@ pub(crate) fn validate_draft(draft: &BundleDraft) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+impl crate::Workspace {
+    /// Creates an independent Bundle identity and publishes its first version from `draft`.
+    pub fn create_bundle(&self, draft: BundleDraft) -> io::Result<BundleVersion> {
+        self.session()?.create_bundle(draft)
+    }
+
+    /// Publishes a new version under an existing identity without modifying any Experience pins.
+    pub fn publish_bundle_version(
+        &self,
+        id: BundleId,
+        draft: BundleDraft,
+    ) -> io::Result<BundleVersion> {
+        self.session()?.publish_bundle_version(id, draft)
+    }
+
+    /// Replaces exact pins, recording an explicit caller-requested revision with no Feedback trigger.
+    /// Use `set_bundle_references_with_revision` to supply a specific reason or classified Feedback.
+    pub fn set_bundle_references(
+        &self,
+        id: ExperienceId,
+        references: Vec<BundleReference>,
+    ) -> io::Result<Experience> {
+        self.session()?.set_bundle_references(id, references)
+    }
+
+    /// Returns exact version metadata, or `None` when the Bundle version is unknown.
+    pub fn read_bundle(&self, reference: &BundleReference) -> io::Result<Option<BundleVersion>> {
+        self.session()?.read_bundle(reference)
+    }
+
+    /// Deletes a version only when current records, retained history, Feedback, and traces do not use it.
+    pub fn delete_bundle_version(&self, reference: &BundleReference) -> io::Result<BundleDeletion> {
+        self.session()?.delete_bundle_version(reference)
+    }
 }

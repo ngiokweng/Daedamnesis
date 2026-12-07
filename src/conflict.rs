@@ -4,7 +4,7 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CandidateTrace, ConflictId, ExperienceId, Workspace};
+use crate::{CandidateTrace, ConflictId, ExperienceId, WorkspaceSession};
 
 /// Maximum conflict contexts accompanying one complete retrieval result.
 pub const MAX_VISIBLE_CONFLICTS: usize = 5;
@@ -40,9 +40,8 @@ pub struct ConflictSummary {
     pub entries: Vec<ConflictContext>,
 }
 
-impl Workspace {
-    /// Declares disagreement between existing distinct Experiences without changing their content.
-    pub fn declare_conflict(
+impl WorkspaceSession {
+    pub(crate) fn declare_conflict(
         &self,
         left: ExperienceId,
         right: ExperienceId,
@@ -81,5 +80,17 @@ impl Workspace {
             false,
             |c: &ExperienceConflict| c.id.to_string(),
         )
+    }
+}
+
+impl crate::Workspace {
+    /// Declares disagreement between existing distinct Experiences without changing their content.
+    pub fn declare_conflict(
+        &self,
+        left: ExperienceId,
+        right: ExperienceId,
+        reason: String,
+    ) -> io::Result<ExperienceConflict> {
+        self.session()?.declare_conflict(left, right, reason)
     }
 }

@@ -268,3 +268,175 @@ fn falls_back_to_the_user_home_when_the_data_directory_is_unset_or_empty() {
         expected.canonicalize().unwrap().to_str().unwrap()
     );
 }
+
+#[test]
+fn admits_explicitly_reviewed_knowledge_and_reads_it_in_another_process() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let local = tempfile::tempdir().unwrap();
+    assert!(run(local.path(), &["init"]).status.success());
+    for review in [
+        serde_json::json!("human"),
+        serde_json::json!({"trusted_automation": {"pipeline": "review-ci"}}),
+    ] {
+        let input = serde_json::json!({
+            "content": "Compare imports with the build manifest.",
+            "applicability": {"facets": {"domain": "executable"}, "conditions": ["Build manifest available"]},
+            "tags": ["build-provenance"],
+            "review": review
+        });
+        let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+            .arg("--workspace")
+            .arg(local.path())
+            .arg("admit")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let admitted = response(&output)["result"]["experience"].clone();
+        assert_eq!(admitted["content"], input["content"]);
+        assert_eq!(admitted["tags"], input["tags"]);
+        assert_eq!(admitted["review_source"], input["review"]);
+        assert_eq!(admitted["applicability"]["facets"]["domain"], "executable");
+        let read = run(local.path(), &["read", admitted["id"].as_str().unwrap()]);
+        assert!(read.status.success(), "{read:?}");
+        assert_eq!(response(&read)["result"]["experience"], admitted);
+    }
+}
+
+fn admission_command(workspace: &Path) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("admit")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn submission() -> Value {
+    serde_json::json!({
+        "content": "Inspect the import table.",
+        "applicability": {"facets": {}, "conditions": []},
+        "tags": ["imports"],
+        "review": "human"
+    })
+}
+
+#[test]
+fn concurrent_cli_admissions_remain_readable_and_retrievable_after_reopening() {
+    use daedamnesis::{ExperienceId, RetrievalQuery};
+    use std::io::Write;
+    let local = tempfile::tempdir().unwrap();
+    assert!(run(local.path(), &["init"]).status.success());
+    let mut children = Vec::new();
+    for index in 0..8 {
+        let mut child = admission_command(local.path());
+        let mut input = submission();
+        input["content"] = serde_json::json!(format!("Inspect import family {index}."));
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        children.push((child, input));
+    }
+    // Every process has its own request, but EOF gates execution until all are launched.
+    for (child, _) in &mut children {
+        drop(child.stdin.take());
+    }
+    let mut expected = Vec::new();
+    for (child, input) in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let admitted = response(&output)["result"]["experience"].clone();
+        assert_eq!(admitted["content"], input["content"]);
+        let read = run(local.path(), &["read", admitted["id"].as_str().unwrap()]);
+        assert!(read.status.success(), "{read:?}");
+        assert_eq!(response(&read)["result"]["experience"], admitted);
+        expected.push(ExperienceId::parse_str(admitted["id"].as_str().unwrap()).unwrap());
+    }
+    expected.sort();
+    expected.dedup();
+    assert_eq!(expected.len(), 8);
+    let reopened = Workspace::open(local.path()).unwrap();
+    let retrieved = reopened
+        .retrieve(RetrievalQuery {
+            tags: vec!["imports".into()],
+            max_results: 8,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut actual = retrieved
+        .results
+        .iter()
+        .map(|result| result.experience.id)
+        .collect::<Vec<_>>();
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn rejects_invalid_admissions_without_publishing_experiences() {
+    use std::io::Write;
+    let local = tempfile::tempdir().unwrap();
+    assert!(run(local.path(), &["init"]).status.success());
+    let mut cases = Vec::new();
+    for review in [
+        serde_json::json!("unreviewed"),
+        serde_json::json!({"trusted_automation": {"pipeline": "  "}}),
+    ] {
+        let mut input = submission();
+        input["review"] = review;
+        cases.push(input.to_string());
+    }
+    let mut missing = submission();
+    missing.as_object_mut().unwrap().remove("review");
+    cases.push(missing.to_string());
+    for (field, value) in [
+        ("tags", serde_json::json!(["../invalid"])),
+        ("content", serde_json::json!(" \n\t")),
+        ("unexpected", serde_json::json!(true)),
+    ] {
+        let mut input = submission();
+        input[field] = value;
+        cases.push(input.to_string());
+    }
+    for applicability in [
+        serde_json::json!({"facets": {"platfrom": "linux"}, "conditions": []}),
+        serde_json::json!({"facets": {}, "conditions": [], "unknown": true}),
+    ] {
+        let mut input = submission();
+        input["applicability"] = applicability;
+        cases.push(input.to_string());
+    }
+    cases.push("{malformed".into());
+    for input in cases {
+        let mut child = admission_command(local.path());
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{input}: {output:?}");
+        assert_eq!(response(&output)["error"]["code"], "invalid_input");
+    }
+    let reopened = Workspace::open(local.path()).unwrap();
+    let archive: Value = serde_json::from_slice(&reopened.export().unwrap()).unwrap();
+    assert_eq!(archive["experiences"], serde_json::json!([]));
+}

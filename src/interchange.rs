@@ -23,17 +23,14 @@ struct Archive {
     conflicts: Vec<ExperienceConflict>,
 }
 
-impl Workspace {
-    /// Exports complete authoritative records as portable versioned JSON bytes, excluding caches.
-    pub fn export(&self) -> io::Result<Vec<u8>> {
+impl WorkspaceSession {
+    pub(crate) fn export(&self) -> io::Result<Vec<u8>> {
         let archive = self.archive()?;
         archive.validate()?;
         Ok(serde_json::to_vec(&archive)?)
     }
 
-    /// Imports JSON after full validation, retaining independent identities and rejecting collisions.
-    /// Identical records are idempotent; derived metadata is rebuilt before staged publication.
-    pub fn import(&self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn import(&self, bytes: &[u8]) -> io::Result<()> {
         let mut incoming: Archive = serde_json::from_slice(bytes)?;
         if !matches!(incoming.version, 1 | 2) {
             return Err(invalid("unsupported workspace interchange version"));
@@ -768,4 +765,17 @@ fn publish(root: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+impl crate::Workspace {
+    /// Exports complete authoritative records as portable versioned JSON bytes, excluding caches.
+    pub fn export(&self) -> io::Result<Vec<u8>> {
+        self.session()?.export()
+    }
+
+    /// Imports JSON after full validation, retaining independent identities and rejecting collisions.
+    /// Identical records are idempotent; derived metadata is rebuilt before staged publication.
+    pub fn import(&self, bytes: &[u8]) -> io::Result<()> {
+        self.session()?.import(bytes)
+    }
 }

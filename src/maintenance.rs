@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Applicability, BundleReference, Experience, ExperienceDraft, ExperienceId, FeedbackCategory,
-    FeedbackId, FeedbackTriage, LifecycleState, Review, RevisionId, Workspace,
+    FeedbackId, FeedbackTriage, LifecycleState, Review, RevisionId, WorkspaceSession,
 };
 
 /// Eight meaningful changes preserve recent causality without an indefinite edit log.
@@ -95,9 +95,8 @@ pub struct StableSnapshot {
     pub bundle_references: Vec<BundleReference>,
 }
 
-impl Workspace {
-    /// Replaces exact pins with a reasoned meaningful revision; unchanged pins add no history.
-    pub fn set_bundle_references_with_revision(
+impl WorkspaceSession {
+    pub(crate) fn set_bundle_references_with_revision(
         &self,
         id: ExperienceId,
         mut references: Vec<BundleReference>,
@@ -126,9 +125,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Admits explicitly distinct knowledge after source Feedback diagnosis and independent review.
-    /// The source is preserved; pins are not copied and the new Experience keeps source provenance.
-    pub fn split_experience(
+    pub(crate) fn split_experience(
         &self,
         source_id: ExperienceId,
         draft: ExperienceDraft,
@@ -169,8 +166,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Explicitly transitions to a different lifecycle state, retaining the reason and recovery state.
-    pub fn transition_lifecycle(
+    pub(crate) fn transition_lifecycle(
         &self,
         id: ExperienceId,
         target: LifecycleState,
@@ -197,9 +193,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Updates current text in place; `Some(context)` declares a meaningful change, while
-    /// `None` declares wording-only maintenance and leaves stable snapshots untouched.
-    pub fn update_content(
+    pub(crate) fn update_content(
         &self,
         id: ExperienceId,
         content: String,
@@ -232,8 +226,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Inspects a retained pre-change state by revision identity; expired states return `None`.
-    pub fn inspect_snapshot(
+    pub(crate) fn inspect_snapshot(
         &self,
         id: ExperienceId,
         revision_id: RevisionId,
@@ -245,8 +238,7 @@ impl Workspace {
             .find(|snapshot| snapshot.revision_id == revision_id))
     }
 
-    /// Restores a retained state after validating its pins, and records recovery with a new snapshot.
-    pub fn recover_snapshot(
+    pub(crate) fn recover_snapshot(
         &self,
         id: ExperienceId,
         snapshot_id: RevisionId,
@@ -284,8 +276,7 @@ impl Workspace {
         Ok(experience)
     }
 
-    /// Narrows conditions for existing knowledge after an Applicability diagnosis; rejects broadening.
-    pub fn narrow_applicability(
+    pub(crate) fn narrow_applicability(
         &self,
         id: ExperienceId,
         applicability: Applicability,
@@ -444,4 +435,82 @@ fn strictly_narrows(previous: &Applicability, next: &Applicability) -> bool {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+impl crate::Workspace {
+    /// Replaces exact pins with a reasoned meaningful revision; unchanged pins add no history.
+    pub fn set_bundle_references_with_revision(
+        &self,
+        id: ExperienceId,
+        references: Vec<BundleReference>,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        self.session()?
+            .set_bundle_references_with_revision(id, references, context)
+    }
+
+    /// Admits explicitly distinct knowledge after source Feedback diagnosis and independent review.
+    /// The source is preserved; pins are not copied and the new Experience keeps source provenance.
+    pub fn split_experience(
+        &self,
+        source_id: ExperienceId,
+        draft: ExperienceDraft,
+        review: Review,
+        distinct_knowledge: String,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        self.session()?
+            .split_experience(source_id, draft, review, distinct_knowledge, context)
+    }
+
+    /// Explicitly transitions to a different lifecycle state, retaining the reason and recovery state.
+    pub fn transition_lifecycle(
+        &self,
+        id: ExperienceId,
+        target: LifecycleState,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        self.session()?.transition_lifecycle(id, target, context)
+    }
+
+    /// Updates current text in place; `Some(context)` declares a meaningful change, while
+    /// `None` declares wording-only maintenance and leaves stable snapshots untouched.
+    pub fn update_content(
+        &self,
+        id: ExperienceId,
+        content: String,
+        revision: Option<RevisionContext>,
+    ) -> io::Result<Experience> {
+        self.session()?.update_content(id, content, revision)
+    }
+
+    /// Inspects a retained pre-change state by revision identity; expired states return `None`.
+    pub fn inspect_snapshot(
+        &self,
+        id: ExperienceId,
+        revision_id: RevisionId,
+    ) -> io::Result<Option<StableSnapshot>> {
+        self.session()?.inspect_snapshot(id, revision_id)
+    }
+
+    /// Restores a retained state after validating its pins, and records recovery with a new snapshot.
+    pub fn recover_snapshot(
+        &self,
+        id: ExperienceId,
+        snapshot_id: RevisionId,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        self.session()?.recover_snapshot(id, snapshot_id, context)
+    }
+
+    /// Narrows conditions for existing knowledge after an Applicability diagnosis; rejects broadening.
+    pub fn narrow_applicability(
+        &self,
+        id: ExperienceId,
+        applicability: Applicability,
+        context: RevisionContext,
+    ) -> io::Result<Experience> {
+        self.session()?
+            .narrow_applicability(id, applicability, context)
+    }
 }
