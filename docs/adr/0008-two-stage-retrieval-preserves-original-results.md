@@ -1,0 +1,3 @@
+# Two-stage retrieval preserves original results
+
+Retrieval first returns bounded candidate summaries with stable Experience identifiers, Applicability, lifecycle and conflict context, and matching reasons, so the calling agent can select relevant knowledge before spending context on full content. Full reads using the Retrieval Trace and Experience identifier return the original captured result, including its Bundle metadata, while indicating subsequent revision or retirement. This preserves the relationship between the evidence used for selection and the content subsequently read without hiding changes that may affect its use.

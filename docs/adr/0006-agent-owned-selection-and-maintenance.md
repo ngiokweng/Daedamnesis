@@ -1,0 +1,3 @@
+# Agent-owned selection and maintenance
+
+Daedamnesis returns ranked **Experience** candidates with retrieval evidence; the calling AI agent decides which Experiences to apply because applicability to the current analysis requires context held by that agent. Agents may explicitly perform knowledge-maintenance operations without per-operation human approval, while admission still requires review under the existing admission policy. Retrieval and Feedback recording do not themselves mutate Experience content or lifecycle: maintenance remains an explicit action with the existing revision and recovery requirements, preserving the distinction between an observation and a decision to change knowledge.
