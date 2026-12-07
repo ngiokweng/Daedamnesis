@@ -1,6 +1,7 @@
 //! Command parsing and JSON adaptation for the Workspace application service.
 
 mod applicability;
+mod conflict;
 mod feedback;
 
 use std::ffi::OsString;
@@ -36,6 +37,7 @@ enum Operation {
     Retrieve(RetrievalInput),
     Feedback(feedback::Command),
     Applicability(applicability::Command),
+    DeclareConflict(conflict::Declaration),
     UpdateContent(ContentUpdateInput),
 }
 
@@ -133,6 +135,9 @@ impl Request {
             ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
+            (Some("declare-conflict"), 1) => {
+                Operation::DeclareConflict(conflict::Declaration::parse()?)
+            }
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
             (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
                 Operation::Applicability(applicability::parse(command)?)
@@ -163,7 +168,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, declare-conflict, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
                 ));
             }
         };
@@ -201,6 +206,7 @@ impl Request {
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
+            Operation::DeclareConflict(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
                 let outcome = workspace
                     .update_content_identified(
@@ -343,6 +349,7 @@ fn help() -> Value {
     });
     feedback::extend_help(&mut help);
     applicability::extend_help(&mut help);
+    conflict::extend_help(&mut help);
     help
 }
 
