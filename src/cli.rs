@@ -3,6 +3,8 @@
 mod applicability;
 mod conflict;
 mod feedback;
+mod historical;
+mod interchange;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -28,6 +30,8 @@ struct Request {
 
 enum Operation {
     Help,
+    Export,
+    Import(interchange::ImportInput),
     Bundle(bundles::Operation),
     Lifecycle(lifecycle::Operation),
     Initialize,
@@ -35,6 +39,7 @@ enum Operation {
     Read(ExperienceId),
     Admit(AdmissionInput),
     Retrieve(RetrievalInput),
+    FullRead(historical::Input),
     Feedback(feedback::Command),
     Applicability(applicability::Command),
     DeclareConflict(conflict::Declaration),
@@ -134,10 +139,19 @@ impl Request {
                 1,
             ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
             (Some("init"), 1) => Operation::Initialize,
+            (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("open"), 1) => Operation::Open,
             (Some("declare-conflict"), 1) => {
                 Operation::DeclareConflict(conflict::Declaration::parse()?)
             }
+            (Some("export"), 1) => Operation::Export,
+            (Some("import"), 1) => Operation::Import(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!(
+                        "import requires JSON {{request_id, archive}} on stdin: {error}"
+                    ))
+                })?,
+            ),
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
             (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
                 Operation::Applicability(applicability::parse(command)?)
@@ -168,7 +182,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, declare-conflict, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
                 ));
             }
         };
@@ -201,10 +215,13 @@ impl Request {
         })?;
         match &self.operation {
             Operation::Help => unreachable!(),
+            Operation::Export => unreachable!("export uses the archive output stream"),
+            Operation::Import(input) => input.execute(&workspace),
             Operation::Bundle(operation) => operation.execute(&workspace),
             Operation::Lifecycle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
+            Operation::FullRead(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
             Operation::DeclareConflict(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
@@ -321,12 +338,14 @@ fn help() -> Value {
             {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
+            {"usage": "full-read", "description": "Read the original complete retrieved result using trace_id and experience_id JSON on stdin; current status is separate. See historical_reads for input, output and errors."},
             {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
             {"usage": "lifecycle | history | revision | snapshot | recover-snapshot", "description": "Reasoned lifecycle transitions and bounded history inspection/recovery from JSON on stdin; see lifecycle_history for full input shapes and retry semantics."},
             {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
         "bundles": bundles::help(),
+        "historical_reads": historical::help(),
         "lifecycle_history": lifecycle::help(),
         "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
@@ -348,6 +367,7 @@ fn help() -> Value {
         "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state", "7": "already_exists"}
     });
     feedback::extend_help(&mut help);
+    interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
     conflict::extend_help(&mut help);
     help
@@ -384,9 +404,25 @@ fn default_workspace() -> Result<PathBuf, CliError> {
     Ok(base.join("daedamnesis").join("workspace"))
 }
 
-/// Executes one noninteractive request and writes its JSON response to standard output.
+/// Executes one noninteractive request; export reserves stdout for archive bytes.
 pub(crate) fn run() -> ExitCode {
-    let request = Request::parse(std::env::args_os().skip(1).collect());
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut command = arguments.iter();
+    let export_requested = loop {
+        match command.next() {
+            Some(argument) if argument == "--workspace" => {
+                command.next();
+            }
+            Some(argument) => break argument == "export",
+            None => break false,
+        }
+    };
+    let request = Request::parse(arguments);
+    if let Ok(request) = &request
+        && matches!(request.operation, Operation::Export)
+    {
+        return interchange::export(&request.path);
+    }
     let mut path = None;
     let result = request.and_then(|request| {
         let result = request.execute();
@@ -400,9 +436,13 @@ pub(crate) fn run() -> ExitCode {
             error.exit,
         ),
     };
-    let mut output = io::stdout().lock();
+    let mut output: Box<dyn Write> = if export_requested {
+        Box::new(io::stderr().lock())
+    } else {
+        Box::new(io::stdout().lock())
+    };
     if serde_json::to_writer(&mut output, &response).is_err() || writeln!(output).is_err() {
-        eprintln!("could not write the JSON response to stdout");
+        eprintln!("could not write the JSON response");
         return ExitCode::FAILURE;
     }
     ExitCode::from(exit)

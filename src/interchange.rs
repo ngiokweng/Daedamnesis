@@ -30,31 +30,8 @@ impl WorkspaceSession {
         Ok(serde_json::to_vec(&archive)?)
     }
 
-    pub(crate) fn import(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut incoming: Archive = serde_json::from_slice(bytes)?;
-        if !matches!(incoming.version, 1 | 2) {
-            return Err(invalid("unsupported workspace interchange version"));
-        }
-        // Stored domain records accept defaults for local upgrades. A versioned interchange
-        // must instead be complete and must never silently discard unknown knowledge fields.
-        let mut expected = serde_json::to_value(&incoming)?;
-        if incoming.version == 1 {
-            expected
-                .as_object_mut()
-                .unwrap()
-                .remove("bundle_identities");
-        }
-        shape(&expected, &serde_json::from_slice(bytes)?)?;
-        if incoming.version == 1 {
-            // The earlier format only retained identities that still had a published version.
-            incoming.bundle_identities = incoming
-                .bundles
-                .iter()
-                .map(|bundle| bundle.reference.id)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-        }
+    fn prepare_import(&self, bytes: &[u8]) -> io::Result<crate::replay::PreparedMutation<()>> {
+        let incoming = Archive::parse(bytes)?;
         let current = self.archive()?;
         let archive = Archive {
             version: 2,
@@ -77,89 +54,47 @@ impl WorkspaceSession {
         };
         archive.validate()?;
         let root = self.experiences.parent().unwrap();
-        let staging = tempfile::tempdir_in(root)?;
-        let staged = staging.path().join("incoming");
-        fs::create_dir(&staged)?;
-        for directory in [
-            "experiences",
-            "bundles",
-            "feedback/records",
-            "feedback/summaries",
-            "retrieval-traces",
-            "conflicts",
-        ] {
-            fs::create_dir_all(staged.join(directory))?;
-        }
+        let mut effects = Vec::new();
+        let mut dirty = Vec::new();
         for experience in &archive.experiences {
-            write(
-                &staged
-                    .join("experiences")
-                    .join(format!("{}.json", experience.id)),
-                experience,
-            )?;
-            fs::File::create(
-                staged
-                    .join("feedback/summaries")
-                    .join(format!("{}.dirty", experience.id)),
-            )?;
+            append_record(&mut effects, root, "experiences", experience.id, experience)?;
+            if let Some(effect) = self.prepare_import_state(experience.id)? {
+                effects.push(effect);
+            }
+            dirty
+                .push(PathBuf::from("feedback/summaries").join(format!("{}.dirty", experience.id)));
+            dirty.push(PathBuf::from("retrieval-index").join(format!("{}.dirty", experience.id)));
         }
         for id in &archive.bundle_identities {
-            fs::create_dir(staged.join("bundles").join(id.to_string()))?;
+            effects.push(crate::replay::MutationEffect::CreateDirectory {
+                path: PathBuf::from("bundles").join(id.to_string()),
+            });
         }
         for bundle in &archive.bundles {
-            write(
-                &staged.join("bundles").join(format!(
-                    "{}.json",
-                    crate::bundle::storage_key(&bundle.reference)
-                )),
+            append_record(
+                &mut effects,
+                root,
+                "bundles",
+                crate::bundle::storage_key(&bundle.reference),
                 bundle,
             )?;
         }
         for report in &archive.feedback {
-            write(
-                &staged
-                    .join("feedback/records")
-                    .join(format!("{}.json", report.id)),
-                report,
-            )?;
+            append_record(&mut effects, root, "feedback/records", report.id, report)?;
         }
         for trace in &archive.traces {
-            write(
-                &staged
-                    .join("retrieval-traces")
-                    .join(format!("{}.json", trace.id)),
-                trace,
-            )?;
+            append_record(&mut effects, root, "retrieval-traces", trace.id, trace)?;
         }
         for conflict in &archive.conflicts {
-            write(
-                &staged
-                    .join("conflicts")
-                    .join(format!("{}.json", conflict.id)),
-                conflict,
-            )?;
+            append_record(&mut effects, root, "conflicts", conflict.id, conflict)?;
         }
-        Workspace::open(&staged)?;
-        let backup = staging.path().join("previous");
-        let result = publish(root, &staged, &backup);
-        if let Err(error) = &result
-            && backup.exists()
-            && fs::read_dir(&backup)
-                .map(|mut entries| entries.next().is_some())
-                .unwrap_or(true)
-        {
-            // If the filesystem also refuses rollback, retain the old records for recovery
-            // rather than letting TempDir cleanup erase the only surviving authoritative copy.
-            let recovery = staging.keep();
-            return Err(io::Error::new(
-                error.kind(),
-                format!(
-                    "import publication failed; recovery records retained at {}: {error}",
-                    recovery.display()
-                ),
-            ));
-        }
-        result
+        // Publish only fixed after-images through the durable decision protocol. Directory
+        // swaps can leave the workspace unopenable after a crash between renames.
+        Ok(crate::replay::PreparedMutation {
+            value: (),
+            effects,
+            dirty,
+        })
     }
 
     fn archive(&self) -> io::Result<Archive> {
@@ -194,6 +129,45 @@ impl WorkspaceSession {
 }
 
 impl Archive {
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let mut incoming: Self = serde_json::from_slice(bytes)?;
+        if !matches!(incoming.version, 1 | 2) {
+            return Err(invalid("unsupported workspace interchange version"));
+        }
+        // Local record defaults support upgrades, while the archive boundary rejects
+        // unknown or missing knowledge fields instead of silently discarding them.
+        let mut expected = serde_json::to_value(&incoming)?;
+        if incoming.version == 1 {
+            expected
+                .as_object_mut()
+                .unwrap()
+                .remove("bundle_identities");
+        }
+        let mut supplied: serde_json::Value = serde_json::from_slice(bytes)?;
+        // v1/v2 structured-only traces predate lexical fields. Their absence and explicit
+        // empty defaults mean the same thing; keep strict shape checks everywhere else.
+        for trace in supplied["traces"].as_array_mut().unwrap() {
+            omit_empty(trace, "keywords");
+            omit_empty(trace, "normalized_keywords");
+            for collection in ["candidates", "results"] {
+                for entry in trace[collection].as_array_mut().unwrap() {
+                    omit_empty(&mut entry["factors"], "keyword_matches");
+                }
+            }
+        }
+        shape(&expected, &supplied)?;
+        if incoming.version == 1 {
+            incoming.bundle_identities = incoming
+                .bundles
+                .iter()
+                .map(|b| b.reference.id)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
+        Ok(incoming)
+    }
+
     fn validate(&self) -> io::Result<()> {
         let graph = Graph {
             experiences: self.experiences.iter().map(|e| (e.id, e)).collect(),
@@ -255,6 +229,15 @@ impl Archive {
             graph.conflict(conflict)?;
         }
         Ok(())
+    }
+}
+
+fn omit_empty(value: &mut serde_json::Value, field: &str) {
+    if value
+        .get(field)
+        .is_some_and(|value| value.as_array().is_some_and(Vec::is_empty))
+    {
+        value.as_object_mut().unwrap().remove(field);
     }
 }
 
@@ -725,45 +708,23 @@ fn records_at<T: DeserializeOwned>(
     Ok(records)
 }
 
-fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    fs::create_dir_all(path.parent().unwrap())?;
-    crate::atomic_json::write(path, value, crate::atomic_json::Publication::Create)
-}
-
-fn publish(root: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
-    fs::create_dir(backup)?;
-    let mut published: Vec<PathBuf> = Vec::new();
-    let mut saved: Vec<PathBuf> = Vec::new();
-    let result = (|| {
-        // Directory swaps keep all validation and index construction outside the live workspace.
-        // The service is single-user; rollback restores the old directories on a publish failure.
-        for name in [
-            "experiences",
-            "bundles",
-            "feedback",
-            "retrieval-traces",
-            "retrieval-index",
-            "conflicts",
-        ] {
-            let name = PathBuf::from(name);
-            if root.join(&name).exists() {
-                fs::rename(root.join(&name), backup.join(&name))?;
-                saved.push(name.clone());
-            }
-            fs::rename(staged.join(&name), root.join(&name))?;
-            published.push(name);
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        for name in published.into_iter().rev() {
-            fs::rename(root.join(&name), staged.join(&name))?;
-        }
-        for name in saved.into_iter().rev() {
-            fs::rename(backup.join(&name), root.join(&name))?;
-        }
-        return Err(error);
+fn append_record(
+    effects: &mut Vec<crate::replay::MutationEffect>,
+    root: &Path,
+    directory: &str,
+    id: impl std::fmt::Display,
+    value: &impl Serialize,
+) -> io::Result<()> {
+    let path = PathBuf::from(directory).join(format!("{id}.json"));
+    // The typed combined graph already established equality. Retain the actual local
+    // record: older valid files can omit upgrade defaults present in their typed value.
+    if root.join(&path).try_exists()? {
+        return Ok(());
     }
+    effects.push(crate::replay::MutationEffect::Create {
+        path,
+        value: serde_json::to_value(value)?,
+    });
     Ok(())
 }
 
@@ -774,8 +735,26 @@ impl crate::Workspace {
     }
 
     /// Imports JSON after full validation, retaining independent identities and rejecting collisions.
-    /// Identical records are idempotent; derived metadata is rebuilt before staged publication.
+    /// Identical records are idempotent. Once committed, interrupted publication rolls forward
+    /// before another operation; local tokens and retry outcomes are never imported or erased.
     pub fn import(&self, bytes: &[u8]) -> io::Result<()> {
-        self.session()?.import(bytes)
+        self.import_identified(&uuid::Uuid::new_v4().to_string(), bytes)
+            .map(|_| ())
+    }
+
+    /// Imports a validated combined graph once for a workspace-local request identifier.
+    /// Identical archive JSON replays the original success before checking current
+    /// identities. Different input with that identifier fails with `AlreadyExists`. A persistence
+    /// error may follow a durable commit; retry the same input and identifier to recover it.
+    pub fn import_identified(
+        &self,
+        request_id: &str,
+        bytes: &[u8],
+    ) -> io::Result<IdentifiedOutcome<()>> {
+        let session = self.session()?;
+        let input: serde_json::Value = serde_json::from_slice(bytes)?;
+        session.identified(request_id, "import/v1", &input, || {
+            session.prepare_import(bytes)
+        })
     }
 }
