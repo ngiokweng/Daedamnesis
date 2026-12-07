@@ -5,12 +5,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod bundle;
+mod conflict;
 mod experience;
 mod feedback;
+mod interchange;
 mod maintenance;
 mod retrieval;
 
 pub use bundle::*;
+pub use conflict::*;
 pub use experience::*;
 pub use feedback::*;
 pub use maintenance::*;

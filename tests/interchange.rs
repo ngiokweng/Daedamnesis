@@ -1,0 +1,659 @@
+use daedamnesis::*;
+
+fn draft(content: &str) -> ExperienceDraft {
+    ExperienceDraft {
+        content: content.into(),
+        applicability: Applicability::default(),
+        tags: vec!["elf".into()],
+    }
+}
+
+#[test]
+fn portable_export_restores_reviewed_identity_without_overwriting_local_knowledge() {
+    let source = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source.path()).unwrap();
+    let admitted = source
+        .admit(
+            draft("Read the ELF symbol table"),
+            Review::TrustedAutomation {
+                pipeline: "reviewed-analysis".into(),
+            },
+        )
+        .unwrap();
+    let bytes = source.export().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target.path()).unwrap();
+    let local = target
+        .admit(draft("Inspect relocation entries"), Review::Human)
+        .unwrap();
+    target.import(&bytes).unwrap();
+    target.import(&bytes).unwrap();
+    assert_eq!(target.read(admitted.id).unwrap(), Some(admitted));
+    assert_eq!(target.read(local.id).unwrap(), Some(local));
+    assert_eq!(
+        target
+            .retrieve(RetrievalQuery {
+                max_results: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .results
+            .len(),
+        2
+    );
+}
+
+fn context(feedback: Option<FeedbackId>) -> RevisionContext {
+    RevisionContext {
+        reason: "Reproduced failure in a stripped image".into(),
+        triggering_feedback: feedback,
+        summary: "Corrected symbol lookup instructions".into(),
+    }
+}
+
+fn bundle(version: &str) -> BundleDraft {
+    BundleDraft {
+        name: "Symbol inspector".into(),
+        version: version.into(),
+        usage_contract: UsageContract {
+            instructions: "Run inspect.py INPUT outside Daedamnesis".into(),
+        },
+        environment: vec![EnvironmentRequirement {
+            name: "Python".into(),
+            requirement: ">=3.12".into(),
+        }],
+        compatibility: CoreFacets::default(),
+    }
+}
+
+#[test]
+fn complete_roundtrip_preserves_historical_pins_triage_split_recovery_and_exact_trace() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Read named symbols"), Review::Human)
+        .unwrap();
+    let old_bundle = source.create_bundle(bundle("1.0")).unwrap();
+    source
+        .set_bundle_references(experience.id, vec![old_bundle.reference.clone()])
+        .unwrap();
+    let retrieved = source
+        .retrieve(RetrievalQuery {
+            max_results: 5,
+            ..Default::default()
+        })
+        .unwrap();
+    let trace = source
+        .read_retrieval_trace(retrieved.trace_id)
+        .unwrap()
+        .unwrap();
+    let report = source
+        .submit_feedback(FeedbackDraft {
+            experience_id: experience.id,
+            analysis_context: "Stripped ELF on Linux".into(),
+            outcome: FeedbackOutcome::Unhelpful,
+            initial_category: FeedbackCategory::RetrievalMismatch,
+            observation: "The symbol lookup failed".into(),
+            trace_id: Some(trace.id),
+            external_result: Some(ExternalBundleResult {
+                reference: old_bundle.reference.clone(),
+                runner: "local-python".into(),
+                outcome: ExternalExecutionOutcome::Failed,
+                diagnostics: "No symbol table".into(),
+            }),
+        })
+        .unwrap();
+    let report = source
+        .triage_feedback(
+            report.id,
+            FeedbackTriage::Reclassified {
+                category: FeedbackCategory::ApplicabilityMismatch,
+                reason: "Requires a symbol table".into(),
+            },
+        )
+        .unwrap();
+    let narrower = Applicability {
+        facets: CoreFacets {
+            format: Some(ArtifactFormat::Elf),
+            ..Default::default()
+        },
+        conditions: vec!["symbols present".into()],
+    };
+    source
+        .narrow_applicability(experience.id, narrower, context(Some(report.id)))
+        .unwrap();
+    let split = source
+        .split_experience(
+            experience.id,
+            draft("Recover stripped imports from relocation entries"),
+            Review::Human,
+            "Relocation inference uses distinct evidence from symbol lookup".into(),
+            context(Some(report.id)),
+        )
+        .unwrap();
+    let new_bundle = source
+        .publish_bundle_version(old_bundle.reference.id, bundle("2.0"))
+        .unwrap();
+    source
+        .set_bundle_references(experience.id, vec![new_bundle.reference.clone()])
+        .unwrap();
+    for number in 0..10 {
+        source
+            .update_content(
+                experience.id,
+                format!("Corrected symbol lookup step {number}"),
+                Some(context(None)),
+            )
+            .unwrap();
+    }
+    let maintained = source
+        .transition_lifecycle(experience.id, LifecycleState::Deprecated, context(None))
+        .unwrap();
+    assert_eq!(maintained.revisions.len(), 8);
+    assert_eq!(maintained.stable_snapshots.len(), 2);
+    // Historical pins in Feedback/traces survive after all corresponding revision entries expire.
+    assert!(
+        !maintained
+            .revisions
+            .iter()
+            .any(|r| r.bundles_before.contains(&old_bundle.reference))
+    );
+    let bytes = source.export().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    target.import(&bytes).unwrap();
+    assert_eq!(target.export().unwrap(), bytes);
+    assert_eq!(
+        target.read(experience.id).unwrap(),
+        Some(maintained.clone())
+    );
+    assert_eq!(target.read(split.id).unwrap(), Some(split));
+    assert_eq!(
+        target.read_bundle(&old_bundle.reference).unwrap(),
+        Some(old_bundle.clone())
+    );
+    assert_eq!(
+        target.read_bundle(&new_bundle.reference).unwrap(),
+        Some(new_bundle)
+    );
+    assert_eq!(
+        target.feedback_diagnostics(report.id).unwrap(),
+        Some(FeedbackDiagnostics {
+            feedback: report.clone(),
+            trace: Some(trace.clone())
+        })
+    );
+    assert_eq!(
+        target
+            .feedback_summary(experience.id)
+            .unwrap()
+            .maintenance_events,
+        1
+    );
+    assert_eq!(
+        target.delete_bundle_version(&old_bundle.reference).unwrap(),
+        BundleDeletion::Referenced(vec![experience.id])
+    );
+    let snapshot = maintained.stable_snapshots.last().unwrap();
+    let recovered = target
+        .recover_snapshot(experience.id, snapshot.revision_id, context(None))
+        .unwrap();
+    assert_eq!(recovered.lifecycle, LifecycleState::Active);
+    assert_eq!(target.read_retrieval_trace(trace.id).unwrap(), Some(trace));
+    let next = target
+        .submit_feedback(FeedbackDraft {
+            experience_id: experience.id,
+            analysis_context: "Retest".into(),
+            outcome: FeedbackOutcome::Helpful,
+            initial_category: FeedbackCategory::ExperienceContentError,
+            observation: "Correction works".into(),
+            trace_id: None,
+            external_result: None,
+        })
+        .unwrap();
+    assert_eq!(next.sequence, 2);
+}
+
+#[test]
+fn malformed_graphs_and_identity_collisions_leave_workspace_unchanged() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Inspect symbols"), Review::Human)
+        .unwrap();
+    let bundle = source.create_bundle(bundle("1.0")).unwrap();
+    source
+        .set_bundle_references(experience.id, vec![bundle.reference])
+        .unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    target
+        .admit(draft("Local relocation workflow"), Review::Human)
+        .unwrap();
+    let before = target.export().unwrap();
+    let mut broken: serde_json::Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    broken["bundles"] = serde_json::json!([]);
+    // Missing historical and current pins must be rejected before any destination record appears.
+    assert!(
+        target
+            .import(&serde_json::to_vec(&broken).unwrap())
+            .is_err()
+    );
+    assert_eq!(target.export().unwrap(), before);
+    target.import(&source.export().unwrap()).unwrap();
+    let before = target.export().unwrap();
+    let mut collision: serde_json::Value =
+        serde_json::from_slice(&source.export().unwrap()).unwrap();
+    collision["experiences"][0]["content"] =
+        serde_json::json!("A different conclusion using the same identity");
+    assert!(
+        target
+            .import(&serde_json::to_vec(&collision).unwrap())
+            .is_err()
+    );
+    assert_eq!(target.export().unwrap(), before);
+    assert!(target.import(b"{malformed").is_err());
+    assert_eq!(target.export().unwrap(), before);
+}
+
+#[test]
+fn full_graph_validation_rejects_dangling_history_evidence_and_split_references() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Read named symbols"), Review::Human)
+        .unwrap();
+    let pinned = source.create_bundle(bundle("1.0")).unwrap();
+    source
+        .set_bundle_references(experience.id, vec![pinned.reference.clone()])
+        .unwrap();
+    let response = source
+        .retrieve(RetrievalQuery {
+            max_results: 5,
+            ..Default::default()
+        })
+        .unwrap();
+    let report = source
+        .submit_feedback(FeedbackDraft {
+            experience_id: experience.id,
+            analysis_context: "ELF analysis".into(),
+            outcome: FeedbackOutcome::Unhelpful,
+            initial_category: FeedbackCategory::ExperienceContentError,
+            observation: "The conclusion was incorrect".into(),
+            trace_id: Some(response.trace_id),
+            external_result: None,
+        })
+        .unwrap();
+    source
+        .triage_feedback(
+            report.id,
+            FeedbackTriage::Confirmed {
+                reason: "Reproduced".into(),
+            },
+        )
+        .unwrap();
+    source
+        .update_content(
+            experience.id,
+            "Read both dynamic and static tables".into(),
+            Some(context(Some(report.id))),
+        )
+        .unwrap();
+    let split = source
+        .split_experience(
+            experience.id,
+            draft("Infer stripped symbols from call sites"),
+            Review::Human,
+            "Call inference differs from table lookup".into(),
+            context(Some(report.id)),
+        )
+        .unwrap();
+    let archive: serde_json::Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    let experience_index = archive["experiences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["id"] == experience.id.to_string())
+        .unwrap();
+    let split_index = archive["experiences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["id"] == split.id.to_string())
+        .unwrap();
+    let unknown = ExperienceId::new_v4().to_string();
+    let cases: Vec<(String, serde_json::Value)> = vec![
+        (
+            format!("/experiences/{experience_index}/stable_snapshots/0/bundle_references"),
+            serde_json::json!([{"id": unknown, "version": "missing"}]),
+        ),
+        (
+            format!("/experiences/{experience_index}/revisions/1/context/triggering_feedback"),
+            serde_json::json!(unknown),
+        ),
+        (
+            format!("/experiences/{experience_index}/revisions/0/bundles_before"),
+            serde_json::json!([{"id": unknown, "version": "missing"}]),
+        ),
+        (
+            format!("/experiences/{experience_index}/stable_snapshots/0/revision_id"),
+            serde_json::json!(unknown),
+        ),
+        (
+            format!("/experiences/{split_index}/split_origin/source_experience"),
+            serde_json::json!(unknown),
+        ),
+        ("/feedback/0/trace_id".into(), serde_json::json!(unknown)),
+        (
+            "/feedback/0/experience_id".into(),
+            serde_json::json!(unknown),
+        ),
+        (
+            "/feedback/0/bundle_references/0/version".into(),
+            serde_json::json!("missing"),
+        ),
+        (
+            "/feedback/0/maintenance_event/experience_id".into(),
+            serde_json::json!(unknown),
+        ),
+        (
+            "/traces/0/candidates/0/experience_id".into(),
+            serde_json::json!(unknown),
+        ),
+        (
+            "/traces/0/results/0/experience/id".into(),
+            serde_json::json!(unknown),
+        ),
+        (
+            "/traces/0/results/0/bundles/0/usage_contract/instructions".into(),
+            serde_json::json!("Different immutable instructions"),
+        ),
+        (
+            "/bundles/0/reference/version".into(),
+            serde_json::json!("../escape"),
+        ),
+        (
+            "/experiences/0/tags/0".into(),
+            serde_json::json!("invalid tag"),
+        ),
+        ("/version".into(), serde_json::json!(99)),
+    ];
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    target
+        .admit(draft("Local knowledge"), Review::Human)
+        .unwrap();
+    let before = target.export().unwrap();
+    for (pointer, replacement) in cases {
+        let mut broken = archive.clone();
+        *broken.pointer_mut(&pointer).unwrap() = replacement;
+        assert!(
+            target
+                .import(&serde_json::to_vec(&broken).unwrap())
+                .is_err(),
+            "accepted {pointer}"
+        );
+        assert_eq!(
+            target.export().unwrap(),
+            before,
+            "mutated workspace for {pointer}"
+        );
+    }
+    target
+        .import(&serde_json::to_vec(&archive).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn declared_conflicts_remain_independent_and_visible_when_the_peer_is_outside_the_bound() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let left = workspace
+        .admit(
+            draft("The dispatch table uses absolute pointers"),
+            Review::Human,
+        )
+        .unwrap();
+    let right = workspace
+        .admit(
+            draft("The dispatch table uses relative offsets"),
+            Review::Human,
+        )
+        .unwrap();
+    // Similar text or shared classification never establishes a conflict by itself.
+    let before = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(before.results.iter().all(|r| r.conflicts.total == 0));
+    let declared = workspace
+        .declare_conflict(
+            left.id,
+            right.id,
+            "Opposite interpretations of the same dispatch table".into(),
+        )
+        .unwrap();
+    let bounded = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(bounded.results.len(), 1);
+    let result = &bounded.results[0];
+    assert_eq!(result.conflicts.total, 1);
+    let peer_id = if result.experience.id == left.id {
+        right.id
+    } else {
+        left.id
+    };
+    let visible = &result.conflicts.entries[0];
+    assert_eq!(visible.conflict, declared);
+    assert_eq!(visible.peer.experience_id, peer_id);
+    assert!(visible.peer.exclusions.is_empty());
+    assert_eq!(visible.peer.factors.lifecycle, LifecycleState::Active);
+    let both = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(both.results.iter().any(|r| r.experience == left));
+    assert!(both.results.iter().any(|r| r.experience == right));
+    // Excluded peers still expose the reason and ranking context, without bypassing filtering.
+    workspace
+        .transition_lifecycle(peer_id, LifecycleState::Retired, context(None))
+        .unwrap();
+    let filtered = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        filtered.results[0].conflicts.entries[0].peer.exclusions,
+        vec!["lifecycle:retired"]
+    );
+    let portable = workspace.export().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let destination = Workspace::initialize(destination.path()).unwrap();
+    destination.import(&portable).unwrap();
+    assert_eq!(destination.export().unwrap(), portable);
+    assert_eq!(
+        destination
+            .read_retrieval_trace(bounded.trace_id)
+            .unwrap()
+            .unwrap()
+            .results,
+        bounded.results
+    );
+    assert_eq!(
+        destination
+            .retrieve(RetrievalQuery {
+                max_results: 1,
+                ..Default::default()
+            })
+            .unwrap()
+            .results,
+        filtered.results
+    );
+}
+
+#[test]
+fn conflicts_have_a_fixed_context_bound_and_invalid_declarations_cannot_mutate_knowledge() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let central = workspace
+        .admit(
+            draft("Use the original dispatch interpretation"),
+            Review::Human,
+        )
+        .unwrap();
+    let peers = (0..8)
+        .map(|n| {
+            workspace
+                .admit(
+                    draft(&format!("Alternative interpretation {n}")),
+                    Review::Human,
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    // Prefer the central record so the assertion does not depend on random identity ordering.
+    workspace
+        .submit_feedback(FeedbackDraft {
+            experience_id: central.id,
+            analysis_context: "Dispatch analysis".into(),
+            outcome: FeedbackOutcome::Helpful,
+            initial_category: FeedbackCategory::ExperienceContentError,
+            observation: "Worked in this sample".into(),
+            trace_id: None,
+            external_result: None,
+        })
+        .unwrap();
+    for peer in &peers {
+        workspace
+            .declare_conflict(
+                central.id,
+                peer.id,
+                "Competing dispatch interpretation".into(),
+            )
+            .unwrap();
+    }
+    let response = workspace
+        .retrieve(RetrievalQuery {
+            max_results: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(response.results[0].experience.id, central.id);
+    assert_eq!(response.results[0].conflicts.total, 8);
+    assert_eq!(response.results[0].conflicts.entries.len(), 5);
+    let bytes = workspace.export().unwrap();
+    assert!(
+        workspace
+            .declare_conflict(central.id, central.id, "Cannot disagree with itself".into())
+            .is_err()
+    );
+    assert!(
+        workspace
+            .declare_conflict(central.id, ExperienceId::new_v4(), "Unknown peer".into())
+            .is_err()
+    );
+    assert!(
+        workspace
+            .declare_conflict(central.id, peers[0].id, " ".into())
+            .is_err()
+    );
+    assert_eq!(workspace.export().unwrap(), bytes);
+    let target = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target.path()).unwrap();
+    let before = target.export().unwrap();
+    for pointer in [
+        "/conflicts/0/right",
+        "/traces/0/results/0/conflicts/entries/0/peer/experience_id",
+    ] {
+        let mut broken: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        *broken.pointer_mut(pointer).unwrap() = serde_json::json!(ExperienceId::new_v4());
+        assert!(
+            target
+                .import(&serde_json::to_vec(&broken).unwrap())
+                .is_err(),
+            "accepted {pointer}"
+        );
+        assert_eq!(target.export().unwrap(), before);
+    }
+    target.import(&bytes).unwrap();
+    assert_eq!(
+        target
+            .retrieve(RetrievalQuery {
+                max_results: 1,
+                ..Default::default()
+            })
+            .unwrap()
+            .results,
+        response.results
+    );
+}
+
+#[test]
+fn versioned_import_rejects_unknown_or_incomplete_schema_and_invalid_domain_metadata() {
+    let local = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(local.path()).unwrap();
+    source
+        .admit(draft("Inspect the dispatch table"), Review::Human)
+        .unwrap();
+    source.create_bundle(bundle("1.0")).unwrap();
+    let bytes = source.export().unwrap();
+    let archive: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target.path()).unwrap();
+    let before = target.export().unwrap();
+    let mut cases = Vec::new();
+    let mut unknown = archive.clone();
+    unknown["experiences"][0]["unrecognized_state"] = serde_json::json!(true);
+    cases.push(unknown);
+    let mut missing = archive.clone();
+    missing["experiences"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("revisions");
+    cases.push(missing);
+    for (pointer, value) in [
+        (
+            "/experiences/0/review_source",
+            serde_json::json!("unreviewed"),
+        ),
+        (
+            "/experiences/0/review_source",
+            serde_json::json!({"trusted_automation": {"pipeline": " "}}),
+        ),
+        (
+            "/experiences/0/applicability/facets/platform",
+            serde_json::json!("unknown-platform"),
+        ),
+        (
+            "/bundles/0/usage_contract/instructions",
+            serde_json::json!(" "),
+        ),
+        (
+            "/bundles/0/environment/0/requirement",
+            serde_json::json!(""),
+        ),
+    ] {
+        let mut invalid = archive.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        cases.push(invalid);
+    }
+    for invalid in cases {
+        assert!(
+            target
+                .import(&serde_json::to_vec(&invalid).unwrap())
+                .is_err(),
+            "accepted {invalid}"
+        );
+        assert_eq!(target.export().unwrap(), before);
+    }
+}

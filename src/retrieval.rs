@@ -77,6 +77,9 @@ pub struct RetrievalResult {
     /// Outcome counts and at most five recent compact Feedback observations.
     #[serde(default)]
     pub feedback: crate::FeedbackSummary,
+    /// Explicit bounded disagreements, including peers excluded or outside the result limit.
+    #[serde(default)]
+    pub conflicts: crate::ConflictSummary,
 }
 
 /// Bounded Experiences and the stable identity of their persisted decision context.
@@ -266,6 +269,7 @@ impl Workspace {
                 .then_with(|| left.usage.unhelpful.cmp(&right.usage.unhelpful))
                 .then_with(|| left_id.cmp(right_id))
         });
+        let conflicts = self.stored_conflicts()?;
         let results = candidates
             .into_iter()
             .take(query.max_results)
@@ -292,6 +296,39 @@ impl Workspace {
                     experience,
                     factors,
                     feedback: self.feedback_summary(id)?,
+                    conflicts: {
+                        let related = conflicts
+                            .iter()
+                            .filter(|c| c.left == id || c.right == id)
+                            .collect::<Vec<_>>();
+                        crate::ConflictSummary {
+                            total: related.len(),
+                            entries: related
+                                .into_iter()
+                                .take(crate::MAX_VISIBLE_CONFLICTS)
+                                .map(|conflict| {
+                                    let peer_id = if conflict.left == id {
+                                        conflict.right
+                                    } else {
+                                        conflict.left
+                                    };
+                                    let peer = diagnostics
+                                        .iter()
+                                        .find(|c| c.experience_id == peer_id)
+                                        .ok_or_else(|| {
+                                            io::Error::new(
+                                                io::ErrorKind::InvalidData,
+                                                "conflict references a missing candidate",
+                                            )
+                                        })?;
+                                    Ok(crate::ConflictContext {
+                                        conflict: conflict.clone(),
+                                        peer: peer.clone(),
+                                    })
+                                })
+                                .collect::<io::Result<Vec<_>>>()?,
+                        }
+                    },
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -301,7 +338,7 @@ impl Workspace {
             query,
             candidates: diagnostics,
             results: results.clone(),
-            rule_version: "applicability-2".into(),
+            rule_version: "applicability-3".into(),
             index_version: "experience-summary-2".into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
