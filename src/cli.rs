@@ -1,6 +1,7 @@
 //! Command parsing and JSON adaptation for the Workspace application service.
 
 mod feedback;
+mod interchange;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -25,6 +26,8 @@ struct Request {
 
 enum Operation {
     Help,
+    Export,
+    Import(interchange::ImportInput),
     Bundle(bundles::Operation),
     Initialize,
     Open,
@@ -122,6 +125,14 @@ impl Request {
             )?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
+            (Some("export"), 1) => Operation::Export,
+            (Some("import"), 1) => Operation::Import(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!(
+                        "import requires JSON {{request_id, archive}} on stdin: {error}"
+                    ))
+                })?,
+            ),
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
             (Some("update-content"), 1) => Operation::UpdateContent(
                 serde_json::from_reader(io::stdin().lock()).map_err(|error| {
@@ -149,7 +160,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, read EXPERIENCE_ID, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, update-content, read EXPERIENCE_ID, feedback, bundle, export or import; use --help for command details",
                 ));
             }
         };
@@ -182,6 +193,8 @@ impl Request {
         })?;
         match &self.operation {
             Operation::Help => unreachable!(),
+            Operation::Export => unreachable!("export uses the archive output stream"),
+            Operation::Import(input) => input.execute(&workspace),
             Operation::Bundle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
@@ -324,6 +337,7 @@ fn help() -> Value {
         "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state", "7": "already_exists"}
     });
     feedback::extend_help(&mut help);
+    interchange::extend_help(&mut help);
     help
 }
 
@@ -358,9 +372,25 @@ fn default_workspace() -> Result<PathBuf, CliError> {
     Ok(base.join("daedamnesis").join("workspace"))
 }
 
-/// Executes one noninteractive request and writes its JSON response to standard output.
+/// Executes one noninteractive request; export reserves stdout for archive bytes.
 pub(crate) fn run() -> ExitCode {
-    let request = Request::parse(std::env::args_os().skip(1).collect());
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut command = arguments.iter();
+    let export_requested = loop {
+        match command.next() {
+            Some(argument) if argument == "--workspace" => {
+                command.next();
+            }
+            Some(argument) => break argument == "export",
+            None => break false,
+        }
+    };
+    let request = Request::parse(arguments);
+    if let Ok(request) = &request
+        && matches!(request.operation, Operation::Export)
+    {
+        return interchange::export(&request.path);
+    }
     let mut path = None;
     let result = request.and_then(|request| {
         let result = request.execute();
@@ -374,9 +404,13 @@ pub(crate) fn run() -> ExitCode {
             error.exit,
         ),
     };
-    let mut output = io::stdout().lock();
+    let mut output: Box<dyn Write> = if export_requested {
+        Box::new(io::stderr().lock())
+    } else {
+        Box::new(io::stdout().lock())
+    };
     if serde_json::to_writer(&mut output, &response).is_err() || writeln!(output).is_err() {
-        eprintln!("could not write the JSON response to stdout");
+        eprintln!("could not write the JSON response");
         return ExitCode::FAILURE;
     }
     ExitCode::from(exit)

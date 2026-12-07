@@ -1,3 +1,6 @@
+#[path = "common/interchange.rs"]
+mod fixture;
+
 use daedamnesis::*;
 
 fn draft(content: &str) -> ExperienceDraft {
@@ -221,94 +224,15 @@ fn legacy_bundle_files_remain_readable_without_duplicate_export_or_overwrite() {
 fn complete_roundtrip_preserves_historical_pins_triage_split_recovery_and_exact_trace() {
     let source_dir = tempfile::tempdir().unwrap();
     let source = Workspace::initialize(source_dir.path()).unwrap();
-    let experience = source
-        .admit(draft("Read named symbols"), Review::Human)
-        .unwrap();
-    let old_bundle = source.create_bundle(bundle("1.0")).unwrap();
-    source
-        .set_bundle_references(experience.id, vec![old_bundle.reference.clone()])
-        .unwrap();
-    let retrieved = source
-        .retrieve(RetrievalQuery {
-            max_results: 5,
-            ..Default::default()
-        })
-        .unwrap();
-    let trace = source
-        .read_retrieval_trace(retrieved.trace_id)
-        .unwrap()
-        .unwrap();
-    let report = source
-        .submit_feedback(FeedbackDraft {
-            experience_id: experience.id,
-            analysis_context: "Stripped ELF on Linux".into(),
-            outcome: FeedbackOutcome::Unhelpful,
-            initial_category: FeedbackCategory::RetrievalMismatch,
-            observation: "The symbol lookup failed".into(),
-            trace_id: Some(trace.id),
-            external_result: Some(ExternalBundleResult {
-                reference: old_bundle.reference.clone(),
-                runner: "local-python".into(),
-                outcome: ExternalExecutionOutcome::Failed,
-                diagnostics: "No symbol table".into(),
-            }),
-        })
-        .unwrap();
-    let report = source
-        .triage_feedback(
-            report.id,
-            FeedbackTriage::Reclassified {
-                category: FeedbackCategory::ApplicabilityMismatch,
-                reason: "Requires a symbol table".into(),
-            },
-        )
-        .unwrap();
-    let narrower = Applicability {
-        facets: CoreFacets {
-            format: Some(ArtifactFormat::Elf),
-            ..Default::default()
-        },
-        conditions: vec!["symbols present".into()],
-    };
-    source
-        .narrow_applicability(experience.id, narrower, context(Some(report.id)))
-        .unwrap();
-    let split = source
-        .split_experience(
-            experience.id,
-            draft("Recover stripped imports from relocation entries"),
-            Review::Human,
-            "Relocation inference uses distinct evidence from symbol lookup".into(),
-            context(Some(report.id)),
-        )
-        .unwrap();
-    let new_bundle = source
-        .publish_bundle_version(old_bundle.reference.id, bundle("2.0"))
-        .unwrap();
-    source
-        .set_bundle_references(experience.id, vec![new_bundle.reference.clone()])
-        .unwrap();
-    for number in 0..10 {
-        source
-            .update_content(
-                experience.id,
-                format!("Corrected symbol lookup step {number}"),
-                Some(context(None)),
-            )
-            .unwrap();
-    }
-    let maintained = source
-        .transition_lifecycle(experience.id, LifecycleState::Deprecated, context(None))
-        .unwrap();
-    assert_eq!(maintained.revisions.len(), 8);
-    assert_eq!(maintained.stable_snapshots.len(), 2);
-    // Historical pins in Feedback/traces survive after all corresponding revision entries expire.
-    assert!(
-        !maintained
-            .revisions
-            .iter()
-            .any(|r| r.bundles_before.contains(&old_bundle.reference))
-    );
+    let fixture::FullGraph {
+        experience,
+        maintained,
+        split,
+        old_bundle,
+        new_bundle,
+        report,
+        trace,
+    } = fixture::full_graph(&source);
     let bytes = source.export().unwrap();
     let target_dir = tempfile::tempdir().unwrap();
     let target = Workspace::initialize(target_dir.path()).unwrap();

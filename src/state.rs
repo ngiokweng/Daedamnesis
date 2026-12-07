@@ -63,6 +63,20 @@ impl Workspace {
 }
 
 impl WorkspaceSession {
+    /// Imported identities use fresh local generations; identical local records keep theirs.
+    pub(crate) fn prepare_import_state(
+        &self,
+        id: ExperienceId,
+    ) -> io::Result<Option<MutationEffect>> {
+        if self.stored_state_token(id)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(MutationEffect::Create {
+            path: Self::state_path(id),
+            value: serde_json::to_value(ExperienceStateToken::fresh())?,
+        }))
+    }
+
     pub(crate) fn read_current(&self, id: ExperienceId) -> io::Result<Option<CurrentExperience>> {
         let Some(experience) = self.read(id)? else {
             return Ok(None);
