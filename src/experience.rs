@@ -163,4 +163,7 @@ pub struct Experience {
     pub tags: Vec<String>,
     /// Source of the originating analysis's admission review.
     pub review_source: ReviewSource,
+    /// Exact independently published Bundle versions used by this Experience.
+    #[serde(default)]
+    pub bundle_references: Vec<crate::BundleReference>,
 }
