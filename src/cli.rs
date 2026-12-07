@@ -1,5 +1,6 @@
 //! Command parsing and JSON adaptation for the Workspace application service.
 
+mod applicability;
 mod feedback;
 
 use std::ffi::OsString;
@@ -32,6 +33,7 @@ enum Operation {
     Admit(AdmissionInput),
     Retrieve(RetrievalInput),
     Feedback(feedback::Command),
+    Applicability(applicability::Command),
     UpdateContent(ContentUpdateInput),
 }
 
@@ -123,6 +125,9 @@ impl Request {
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
             (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
+            (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
+                Operation::Applicability(applicability::parse(command)?)
+            }
             (Some("update-content"), 1) => Operation::UpdateContent(
                 serde_json::from_reader(io::stdin().lock()).map_err(|error| {
                     CliError::invalid(format!("update-content requires JSON on stdin: {error}"))
@@ -149,7 +154,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, update-content, read EXPERIENCE_ID, feedback, or bundle create|publish|read|delete; use --help for command details",
+                    "expected init, open, admit, retrieve, update-content, narrow-applicability, split-experience, read EXPERIENCE_ID, feedback, or bundle create|publish|read|delete; use --help for command details",
                 ));
             }
         };
@@ -185,6 +190,7 @@ impl Request {
             Operation::Bundle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
+            Operation::Applicability(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
                 let outcome = workspace
                     .update_content_identified(
@@ -324,6 +330,7 @@ fn help() -> Value {
         "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state", "7": "already_exists"}
     });
     feedback::extend_help(&mut help);
+    applicability::extend_help(&mut help);
     help
 }
 
