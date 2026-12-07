@@ -74,6 +74,9 @@ pub struct RetrievalResult {
     pub factors: RankingFactors,
     /// Exact pinned metadata for an external runner; no Bundle is executed.
     pub bundles: Vec<BundleVersion>,
+    /// Outcome counts and at most five recent compact Feedback observations.
+    #[serde(default)]
+    pub feedback: crate::FeedbackSummary,
 }
 
 /// Bounded Experiences and the stable identity of their persisted decision context.
@@ -283,6 +286,7 @@ impl Workspace {
                         .collect::<io::Result<Vec<_>>>()?,
                     experience,
                     factors,
+                    feedback: self.feedback_summary(id)?,
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -418,10 +422,6 @@ impl Workspace {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn usage_inputs(&self, _id: ExperienceId) -> io::Result<UsageInputs> {
-        Ok(UsageInputs::default())
     }
 }
 
