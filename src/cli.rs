@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use daedamnesis::{
     AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, CoreFacets,
-    DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, KeywordRetrievalQuery, Platform,
-    RetrievalQuery, Review, ReviewSource, Toolchain, Workspace,
+    DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, ExperienceStateToken,
+    KeywordRetrievalQuery, Platform, RetrievalQuery, Review, ReviewSource, RevisionContext,
+    Toolchain, Workspace,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +26,18 @@ enum Operation {
     Read(ExperienceId),
     Admit(AdmissionInput),
     Retrieve(RetrievalInput),
+    UpdateContent(ContentUpdateInput),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentUpdateInput {
+    request_id: String,
+    experience_id: ExperienceId,
+    expected_state: ExperienceStateToken,
+    content: String,
+    #[serde(default)]
+    revision: Option<RevisionContext>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +111,11 @@ impl Request {
             (Some("help" | "--help" | "-h"), 1) => Operation::Help,
             (Some("init"), 1) => Operation::Initialize,
             (Some("open"), 1) => Operation::Open,
+            (Some("update-content"), 1) => Operation::UpdateContent(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!("update-content requires JSON on stdin: {error}"))
+                })?,
+            ),
             (Some("admit"), 1) => Operation::Admit(
                 serde_json::from_reader(io::stdin().lock()).map_err(|error| {
                     CliError::invalid(format!(
@@ -119,7 +137,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, or read EXPERIENCE_ID; use --help for command details",
+                    "expected init, open, admit, retrieve, update-content, or read EXPERIENCE_ID; use --help for command details",
                 ));
             }
         };
@@ -153,6 +171,32 @@ impl Request {
         match &self.operation {
             Operation::Help => unreachable!(),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
+            Operation::UpdateContent(input) => {
+                let outcome = workspace
+                    .update_content_identified(
+                        &input.request_id,
+                        input.experience_id,
+                        input.expected_state.clone(),
+                        input.content.clone(),
+                        input.revision.clone(),
+                    )
+                    .map_err(|error| {
+                        let (code, exit) = match error.kind() {
+                            io::ErrorKind::WouldBlock => ("stale_state", 6),
+                            io::ErrorKind::AlreadyExists => ("request_conflict", 5),
+                            io::ErrorKind::NotFound => ("not_found", 3),
+                            io::ErrorKind::InvalidInput => ("invalid_input", 2),
+                            _ => ("persistence_error", 1),
+                        };
+                        CliError {
+                            code,
+                            exit,
+                            message: error.to_string(),
+                        }
+                    })?;
+                Ok(json!({"experience": outcome.value.experience,
+                    "state_token": outcome.value.state_token, "replayed": outcome.replayed}))
+            }
             Operation::Admit(input) => {
                 let draft = ExperienceDraft {
                     content: input.content.clone(),
@@ -215,7 +259,7 @@ impl Request {
             }
             Operation::Read(id) => {
                 let experience = workspace
-                    .read(*id)
+                    .read_current(*id)
                     .map_err(|error| CliError {
                         code: "persistence_error",
                         message: error.to_string(),
@@ -226,7 +270,7 @@ impl Request {
                         message: format!("Experience {id} does not exist"),
                         exit: 3,
                     })?;
-                Ok(json!({"experience": experience}))
+                Ok(json!(experience))
             }
         }
     }
@@ -240,10 +284,12 @@ fn help() -> Value {
             {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID. Optional request_id makes retries safe.", "input": {"request_id": "optional exact nonblank request string", "content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete original admitted Experience JSON record", "replayed": "true for an identical committed retry; false for a new admission"}},
             {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
-            {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record"}},
+            {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
+            {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
         ],
-        "input": "admit and retrieve read one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "input": "admit, retrieve and update-content read one JSON object from stdin through EOF; other commands take arguments as shown. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
@@ -259,7 +305,7 @@ fn help() -> Value {
         },
         "review_policy": "Admission requires an explicitly reviewed originating analysis, by a human or named trusted automation. Review declarations describe external review; Daedamnesis does not perform it.",
         "identified_writes": "Supply optional request_id in admit JSON. Identifiers are exact nonblank strings scoped to the selected workspace. Retry the same operation and complete input with the same identifier after a lost response or persistence error: the original committed Experience is returned with replayed=true, even after later edits. Different operation or payload with that identifier fails as request_conflict. Use different identifiers for intentionally distinct admissions with identical content. Omit request_id to perform a new admission each time. Once committed, interrupted effects recover before later operations; an error can mean the decision committed. Local retry identities remain local and are not exported with knowledge.",
-        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict"}
+        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state"}
     })
 }
 

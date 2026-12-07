@@ -199,6 +199,17 @@ impl WorkspaceSession {
         content: String,
         revision: Option<RevisionContext>,
     ) -> io::Result<Experience> {
+        let experience = self.prepare_content_update(id, content, revision)?;
+        self.persist_experience(&experience, false)?;
+        Ok(experience)
+    }
+
+    pub(crate) fn prepare_content_update(
+        &self,
+        id: ExperienceId,
+        content: String,
+        revision: Option<RevisionContext>,
+    ) -> io::Result<Experience> {
         let mut experience = self.require_experience(id)?;
         if content.trim().is_empty() {
             return Err(invalid("Experience content must not be blank"));
@@ -222,7 +233,6 @@ impl WorkspaceSession {
                 category,
             );
         }
-        self.persist_experience(&experience, false)?;
         Ok(experience)
     }
 
