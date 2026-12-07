@@ -5,8 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod experience;
+mod retrieval;
 
 pub use experience::*;
+pub use retrieval::*;
 
 /// Opens a local store for reviewed Experiences.
 pub struct Workspace {
@@ -29,7 +31,9 @@ impl Workspace {
                 "workspace Experiences path must be a directory",
             ));
         }
-        Ok(Self { experiences })
+        let workspace = Self { experiences };
+        workspace.initialize_retrieval_index()?;
+        Ok(workspace)
     }
 
     /// Admits a reviewed Experience and returns its newly persisted record.
@@ -76,6 +80,10 @@ impl Workspace {
         pending
             .persist_noclobber(self.experience_path(experience.id))
             .map_err(|error| error.error)?;
+        if let Err(error) = self.refresh_retrieval_summary(&experience) {
+            fs::remove_file(self.experience_path(experience.id))?;
+            return Err(error);
+        }
         Ok(experience)
     }
 
