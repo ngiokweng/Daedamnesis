@@ -111,11 +111,20 @@ After drafting and before knowledge mutations, query `ddm retrieve` using discri
 }
 ```
 
-Use keywords for recall. Query `tags` are mandatory exact filters, so do not automatically copy all draft tags into the query. The current search is lexical, excludes Retired Experiences and incompatible or unmet conditions, and can miss differently worded knowledge. It is not a semantic uniqueness check.
+Use keywords for recall. Query `tags` are mandatory exact filters, so do not automatically copy all draft tags into the query. The current search is lexical and can miss differently worded knowledge. It excludes Retired Experiences, known facet or pinned Bundle compatibility conflicts, unmet exact conditions, and Experiences missing required query tags. It is not a semantic uniqueness check.
 
-The default shortlist is five and the per-query maximum is 100. Use a positive bound for comparison. Select potentially related summaries, then use `full-read` with the returned `trace_id` and `experience_id` to examine the captured full content; do not decide from the truncated excerpt alone. Use current reads before any mutation. A bounded refinement of keywords is allowed when needed; exhaustive traversal is not required.
+The default shortlist is five and the per-query maximum is 100. Use a positive bound for comparison. Select potentially related summaries, then send this object to `ddm full-read`, replacing both values with identities returned by retrieval:
 
-The agent compares underlying conclusions or methods and Applicability, not just wording. It chooses the following actions without requiring per-operation human approval, subject to actual review before new admission and the existing maintenance contracts:
+```json
+{
+  "trace_id": "TRACE_UUID_FROM_RETRIEVAL",
+  "experience_id": "EXPERIENCE_UUID_FROM_RETRIEVAL"
+}
+```
+
+Examine the captured full content; do not decide from the truncated excerpt alone. `full-read` returns the original captured result and a separate current-change indicator, not a current maintenance token. Use `ddm read EXPERIENCE_UUID` before relying on current content and before maintenance, and take `state_token` from that current read. A bounded refinement of keywords is allowed when needed; exhaustive traversal is not required.
+
+The agent compares underlying conclusions or methods and Applicability, not just wording; the CLI does not classify semantic relationships. The agent chooses the following actions without requiring per-operation human approval, subject to actual review before new admission and the existing maintenance contracts:
 
 | Comparison | Action |
 | --- | --- |
@@ -126,7 +135,7 @@ The agent compares underlying conclusions or methods and Applicability, not just
 | Conclusions disagree under the same applicability | Retain both and explicitly declare their conflict with a reason. |
 | No relevant candidate, or the relationship cannot be determined | Follow normal reviewed admission of a new Experience. |
 
-There is no additional requirement to record an empty search or an indeterminate comparison. The retriever still produces its normal Retrieval Trace. An empty shortlist or indeterminate relationship does not guarantee uniqueness. See [ADR-0010](adr/0010-bounded-comparison-before-admission.md).
+There is no additional requirement to record an empty search or an indeterminate comparison. The retriever still produces its normal Retrieval Trace. An empty shortlist or indeterminate relationship does not guarantee uniqueness. An indeterminate relationship to another Experience permits admission when the proposed knowledge's own Applicability is known; an important unknown applicability boundary still leaves the draft pending. See [ADR-0010](adr/0010-bounded-comparison-before-admission.md).
 
 ## Admission and maintenance requests
 
@@ -230,6 +239,57 @@ Use these existing commands for comparison outcomes:
 | Replace obsolete knowledge | `admit` for the replacement, then `lifecycle` for the old identity with a current state token, target state, and reasoned `revision`. |
 | Retain distinct knowledge | `admit` for the new Experience. |
 | Record contradictory conclusions | `admit` when needed, current reads of both identities, then `declare-conflict` with both state tokens and a nonblank reason. |
+
+For complementary or corrected knowledge within unchanged Applicability, send a complete replacement `content` to `ddm update-content`. For example, after reading the selected Experience's current content and substituting its identity and token:
+
+```json
+{
+  "request_id": "extract-import-tracing-revise-001",
+  "experience_id": "EXISTING_EXPERIENCE_UUID",
+  "expected_state": "STATE_TOKEN_FROM_CURRENT_READ",
+  "content": "## Problem or observation\nTrace a PE import call.\n\n## Conclusion or method\nFollow import references, then inspect each wrapper's arguments before interpreting the caller.\n\n## Limitations\nRequires an available import table; dynamically resolved APIs need separate analysis.",
+  "revision": {
+    "reason": "Complement the existing method with argument inspection within the same Applicability.",
+    "summary": "Improve the existing import-tracing method.",
+    "triggering_feedback": null
+  }
+}
+```
+
+This retains the Experience identity, Applicability, tags, and Bundle pins. Inspect `history` with `{"experience_id":"EXISTING_EXPERIENCE_UUID"}` for its bounded Revision Records and retained snapshots; use `snapshot` to inspect a retained pre-change state before any `recover-snapshot` operation. The existing history limits are eight revisions and two stable snapshots, not permanent storage of every edit.
+
+For supersession, admit the reviewed replacement and complete and read back any required exact Bundle pins first. If any command fails, keep the old Experience usable while resolving the failure; continue with the returned replacement identity rather than admitting another copy. Then read the old Experience again and send `ddm lifecycle` a reasoned transition such as:
+
+```json
+{
+  "request_id": "extract-import-tracing-supersede-001",
+  "experience_id": "OLD_EXPERIENCE_UUID",
+  "expected_state": "OLD_STATE_TOKEN_FROM_CURRENT_READ",
+  "target": "deprecated",
+  "revision": {
+    "reason": "Superseded by REPLACEMENT_EXPERIENCE_UUID with its required exact Bundle pins verified; retain this method for legacy comparison.",
+    "summary": "Prefer the admitted replacement for new analysis.",
+    "triggering_feedback": null
+  }
+}
+```
+
+Use `retired` instead when the old knowledge is no longer recommended. Both states preserve the record; Deprecated knowledge remains discoverable, while ordinary retrieval excludes Retired knowledge. The CLI does not enforce replacement readiness across commands: admission, pinning, and lifecycle are separate operations whose order is the calling agent's responsibility.
+
+For contradictory conclusions under the same Applicability, preserve both Experiences and send `ddm declare-conflict` current tokens for both:
+
+```json
+{
+  "request_id": "extract-import-tracing-conflict-001",
+  "left": "FIRST_EXPERIENCE_UUID",
+  "expected_left_state": "FIRST_STATE_TOKEN_FROM_CURRENT_READ",
+  "right": "SECOND_EXPERIENCE_UUID",
+  "expected_right_state": "SECOND_STATE_TOKEN_FROM_CURRENT_READ",
+  "reason": "Under the same Applicability, the conclusions disagree about whether the import thunk preserves the incoming argument."
+}
+```
+
+The declaration preserves both contents and lifecycle states and exposes the disagreement in subsequent retrieval. It does not select a winning conclusion.
 
 The CLI has no general operation that replaces an Experience's content, Applicability, and tags together. `update-content` changes only content. `narrow-applicability` additionally requires strict narrowing and confirmed or reclassified applicability-mismatch Feedback; an extraction comparison is not such Feedback. Do not fabricate Feedback, change metadata by editing stored files, or describe an unsupported change as a successful merge. Choose a supported outcome that preserves the knowledge's applicability, or report the unsupported part for resolution.
 
