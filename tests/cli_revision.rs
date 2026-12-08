@@ -6,7 +6,7 @@ use daedamnesis::{Applicability, ExperienceDraft, Review, Workspace};
 use serde_json::{Value, json};
 
 fn start(path: &Path, arguments: &[&str], input: Option<&Value>) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(arguments)
@@ -247,7 +247,7 @@ fn content_update_contract_rejects_incomplete_invalid_and_conflicting_requests()
         let failed = run(local.path(), &["update-content"], Some(&conflicting));
         assert_eq!(failed.status.code(), Some(5), "{}", response(&failed));
     }
-    let help = success(run(local.path(), &["--help"], None));
+    let help = success(run(local.path(), &["help", "--json"], None));
     assert_eq!(help["exit_status"]["6"], "stale_state");
     assert!(
         help["content_updates"]

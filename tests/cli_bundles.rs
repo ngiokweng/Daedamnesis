@@ -13,7 +13,7 @@ fn draft(version: &str) -> Value {
 }
 
 fn start(path: &Path, operation: &str, input: &Value) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(["bundle", operation])
@@ -111,10 +111,11 @@ fn rejects_invalid_metadata_without_publication_and_discovers_accepted_inputs() 
     let archive: Value =
         serde_json::from_slice(&Workspace::open(local.path()).unwrap().export().unwrap()).unwrap();
     assert_eq!(archive["bundles"], json!([]));
-    let output = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(local.path())
         .arg("help")
+        .arg("--json")
         .output()
         .unwrap();
     let help = response(&output);

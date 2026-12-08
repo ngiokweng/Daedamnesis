@@ -16,7 +16,7 @@ fn submission(request_id: &str) -> Value {
 }
 
 fn start(workspace: &Path, input: &Value) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(workspace)
         .arg("admit")
@@ -238,8 +238,9 @@ fn replay_returns_admission_result_after_subsequent_wording_edit() {
 
 #[test]
 fn help_explains_identified_retries_and_conflict_exit_status() {
-    let output = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
-        .arg("--help")
+    let output = Command::new(env!("CARGO_BIN_EXE_ddm"))
+        .arg("help")
+        .arg("--json")
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -319,7 +320,7 @@ fn committed_decision_recovers_after_experience_publication_is_denied() {
     assert_eq!(failed.status.code(), Some(1), "{}", response(&failed));
     assert_eq!(response(&failed)["error"]["code"], "persistence_error");
 
-    let reopened = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let reopened = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(local.path())
         .arg("open")

@@ -31,6 +31,7 @@ struct Request {
 
 enum Operation {
     Help,
+    JsonHelp,
     Export,
     Import(interchange::ImportInput),
     Bundle(bundles::Operation),
@@ -143,6 +144,9 @@ impl Request {
         let command = positional.first().and_then(|value| value.to_str());
         let operation = match (command, positional.len()) {
             (Some("help" | "--help" | "-h"), 1) => Operation::Help,
+            (Some("help" | "--help" | "-h"), 2) if positional[1].to_str() == Some("--json") => {
+                Operation::JsonHelp
+            }
             (Some("bundle"), 2) => Operation::Bundle(bundles::Operation::parse(
                 positional[1]
                     .to_str()
@@ -204,6 +208,12 @@ impl Request {
                 ));
             }
         };
+        if matches!(operation, Operation::Help | Operation::JsonHelp) {
+            return Ok(Self {
+                path: PathBuf::new(),
+                operation,
+            });
+        }
         let path = match path {
             Some(path) => PathBuf::from(path),
             None => default_workspace()?,
@@ -219,7 +229,7 @@ impl Request {
     }
 
     fn execute(&self) -> Result<Value, CliError> {
-        if matches!(self.operation, Operation::Help) {
+        if matches!(self.operation, Operation::JsonHelp) {
             return Ok(help());
         }
         let workspace = match &self.operation {
@@ -232,7 +242,7 @@ impl Request {
             exit: 4,
         })?;
         match &self.operation {
-            Operation::Help => unreachable!(),
+            Operation::Help | Operation::JsonHelp => unreachable!(),
             Operation::Export => unreachable!("export uses the archive output stream"),
             Operation::Import(input) => input.execute(&workspace),
             Operation::Bundle(operation) => operation.execute(&workspace),
@@ -337,7 +347,7 @@ impl Request {
 
 fn help() -> Value {
     let mut help = json!({
-        "usage": "daedamnesis [--workspace PATH] COMMAND",
+        "usage": "ddm [--workspace PATH] COMMAND",
         "commands": [
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
             {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID. Optional request_id makes retries safe.", "input": {"request_id": "optional exact nonblank request string", "content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete original admitted Experience JSON record", "replayed": "true for an identical committed retry; false for a new admission"}},
@@ -378,6 +388,55 @@ fn help() -> Value {
     pins::extend_help(&mut help);
     conflict::extend_help(&mut help);
     help
+}
+
+fn human_help() -> &'static str {
+    r"Usage: ddm [--workspace PATH] COMMAND
+
+Daedamnesis local reverse-engineering knowledge workspace.
+Commands accept one JSON object on stdin unless noted; responses are JSON.
+
+Workspace:
+  init                         Create or reopen a workspace
+  open                         Open an existing workspace
+
+Knowledge:
+  admit                        Add reviewed knowledge from JSON
+  retrieve                     Find ranked Experience summaries from JSON
+  read EXPERIENCE_ID           Read the current Experience
+  full-read                    Read an original retrieval result from JSON
+  update-content               Revise Experience content from JSON
+  narrow-applicability         Narrow applicability from JSON
+  split-experience             Admit a reviewed split from JSON
+  lifecycle                    Change an Experience lifecycle state from JSON
+  history                      Inspect revision history from JSON
+  revision                     Inspect a revision from JSON
+  snapshot                     Inspect a retained snapshot from JSON
+  recover-snapshot             Restore a retained snapshot from JSON
+  declare-conflict             Record a disagreement between Experiences from JSON
+
+Feedback:
+  feedback submit              Record an observation from JSON
+  feedback read FEEDBACK_ID    Read a Feedback report
+  feedback diagnostics ID      Read Feedback with its original retrieval evidence
+  feedback triage ID           Diagnose a Feedback report from JSON
+
+Bundles and interchange:
+  bundle create|publish|read|delete
+                               Manage Bundle metadata from JSON
+  set-bundle-pins              Replace an Experience's Bundle pins from JSON
+  export                       Write a workspace archive to stdout
+  import                       Import an archive from JSON
+
+Options:
+  --workspace PATH             Select a workspace (overrides DAEDAMNESIS_WORKSPACE)
+  help --json                  Print the complete machine-readable command schema
+  help, --help, -h             Show this help
+
+Examples:
+  ddm --workspace .\knowledge init
+  Get-Content request.json | ddm --workspace .\knowledge admit
+  Get-Content query.json | ddm --workspace .\knowledge retrieve"
 }
 
 fn default_workspace() -> Result<PathBuf, CliError> {
@@ -425,6 +484,30 @@ pub(crate) fn run() -> ExitCode {
         }
     };
     let request = Request::parse(arguments);
+    if let Ok(request) = &request {
+        match &request.operation {
+            Operation::Help => {
+                let mut stdout = io::stdout().lock();
+                if writeln!(stdout, "{}", human_help()).is_err() {
+                    eprintln!("could not write help output");
+                    return ExitCode::FAILURE;
+                }
+                return ExitCode::SUCCESS;
+            }
+            Operation::JsonHelp => {
+                let response = json!({"ok": true, "workspace": null, "result": help()});
+                let mut stdout = io::stdout().lock();
+                if serde_json::to_writer(&mut stdout, &response).is_err()
+                    || writeln!(stdout).is_err()
+                {
+                    eprintln!("could not write help output");
+                    return ExitCode::FAILURE;
+                }
+                return ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
     if let Ok(request) = &request
         && matches!(request.operation, Operation::Export)
     {

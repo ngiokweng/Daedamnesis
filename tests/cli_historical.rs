@@ -6,7 +6,7 @@ use daedamnesis::Workspace;
 use serde_json::{Value, json};
 
 fn call(path: &Path, arguments: &[&str], input: Option<&Value>) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(arguments)
@@ -196,7 +196,7 @@ fn historical_read_keeps_exact_bundle_metadata_after_repinning_and_new_publicati
         current["experience"]["bundle_references"],
         json!([newer["reference"]])
     );
-    let help = success(local.path(), &["help"], None);
+    let help = success(local.path(), &["help", "--json"], None);
     assert_eq!(
         help["historical_reads"]["input"]["trace_id"],
         "Retrieval Trace UUID from retrieve"

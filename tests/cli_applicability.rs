@@ -6,7 +6,7 @@ use daedamnesis::Workspace;
 use serde_json::{Value, json};
 
 fn run(path: &Path, command: &[&str], input: Value) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(command)
@@ -525,7 +525,7 @@ fn unreviewed_copied_and_undiagnosed_splits_admit_nothing_before_valid_content_d
 #[test]
 fn help_describes_maintenance_evidence_review_preconditions_and_replay() {
     let local = tempfile::tempdir().unwrap();
-    let help = success(run(local.path(), &["help"], Value::Null));
+    let help = success(run(local.path(), &["help", "--json"], Value::Null));
     for usage in ["narrow-applicability", "split-experience"] {
         let command = help["commands"]
             .as_array()

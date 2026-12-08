@@ -8,7 +8,7 @@ use daedamnesis::{Applicability, Experience, ExperienceDraft, Review, Workspace}
 use serde_json::{Value, json};
 
 fn start(path: &Path, arguments: &[&str], input: &Value) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(arguments)
@@ -375,7 +375,7 @@ fn invalid_context_evidence_and_diagnoses_fail_without_reports_or_knowledge_chan
 #[test]
 fn help_describes_feedback_commands_categories_diagnoses_and_evidence() {
     let local = tempfile::tempdir().unwrap();
-    let help = success(run(local.path(), &["help"], Value::Null));
+    let help = success(run(local.path(), &["help", "--json"], Value::Null));
     let commands = help["commands"].as_array().unwrap();
     for usage in [
         "feedback submit",

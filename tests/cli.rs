@@ -5,7 +5,7 @@ use daedamnesis::{Applicability, ExperienceDraft, Review, Workspace};
 use serde_json::Value;
 
 fn run(workspace: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(workspace)
         .args(arguments)
@@ -103,7 +103,7 @@ fn shares_the_per_user_default_across_projects_and_explicit_selection_wins() {
     let first_project = tempfile::tempdir().unwrap();
     let second_project = tempfile::tempdir().unwrap();
     let invoke_default = |directory: &Path, command: &str| {
-        Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+        Command::new(env!("CARGO_BIN_EXE_ddm"))
             .arg(command)
             .current_dir(directory)
             .env_remove("DAEDAMNESIS_WORKSPACE")
@@ -129,7 +129,7 @@ fn shares_the_per_user_default_across_projects_and_explicit_selection_wins() {
     assert_eq!(response(&opened), response(&initialized));
 
     let override_path = local.path().join("overridden");
-    let overridden = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let overridden = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("init")
         .env("DAEDAMNESIS_WORKSPACE", &override_path)
         .output()
@@ -141,7 +141,7 @@ fn shares_the_per_user_default_across_projects_and_explicit_selection_wins() {
     );
 
     let explicit = local.path().join("explicit");
-    let selected = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let selected = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(&explicit)
         .arg("init")
@@ -156,43 +156,64 @@ fn shares_the_per_user_default_across_projects_and_explicit_selection_wins() {
 }
 
 #[test]
-fn discovers_commands_wire_values_and_review_policy_without_initializing() {
+fn help_is_human_readable_and_machine_schema_is_explicit() {
     let local = tempfile::tempdir().unwrap();
     let path = local.path().join("not-initialized");
     for command in ["help", "--help", "-h"] {
         let output = run(&path, &[command]);
         assert!(output.status.success(), "{output:?}");
-        let result = response(&output);
-        let help = &result["result"];
-        assert!(
-            help["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|command| command["usage"] == "read EXPERIENCE_ID")
-        );
-        assert_eq!(
-            help["values"]["facets"]["platform"],
-            serde_json::json!(["android", "linux", "mac_os", "windows", "bare_metal"])
-        );
-        assert_eq!(
-            help["values"]["facets"]["format"],
-            serde_json::json!(["apk", "elf", "mach_o", "pe", "raw"])
-        );
-        assert_eq!(help["values"]["review_source"][0], "human");
-        assert_eq!(
-            help["values"]["review_source"][1]["trusted_automation"]["pipeline"],
-            "nonempty pipeline name"
-        );
-        assert!(help["review_policy"].as_str().unwrap().contains("reviewed"));
-        assert!(
-            help["workspace_selection"]
-                .as_str()
-                .unwrap()
-                .contains("DAEDAMNESIS_WORKSPACE")
-        );
-        assert_eq!(help["exit_status"]["2"], "invalid_input");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.starts_with("Usage: ddm"), "{text}");
+        assert!(!text.starts_with('{'), "{text}");
+        assert!(!text.contains(path.to_str().unwrap()), "{text}");
     }
+
+    let output = run(&path, &["help", "--json"]);
+    let response = response(&output);
+    assert_eq!(
+        response["result"]["usage"],
+        "ddm [--workspace PATH] COMMAND"
+    );
+    assert!(response["result"]["commands"].is_array());
+    assert!(Workspace::open(&path).is_err());
+}
+
+#[test]
+fn discovers_commands_wire_values_and_review_policy_without_initializing() {
+    let local = tempfile::tempdir().unwrap();
+    let path = local.path().join("not-initialized");
+    let output = run(&path, &["help", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let result = response(&output);
+    let help = &result["result"];
+    assert!(
+        help["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command["usage"] == "read EXPERIENCE_ID")
+    );
+    assert_eq!(
+        help["values"]["facets"]["platform"],
+        serde_json::json!(["android", "linux", "mac_os", "windows", "bare_metal"])
+    );
+    assert_eq!(
+        help["values"]["facets"]["format"],
+        serde_json::json!(["apk", "elf", "mach_o", "pe", "raw"])
+    );
+    assert_eq!(help["values"]["review_source"][0], "human");
+    assert_eq!(
+        help["values"]["review_source"][1]["trusted_automation"]["pipeline"],
+        "nonempty pipeline name"
+    );
+    assert!(help["review_policy"].as_str().unwrap().contains("reviewed"));
+    assert!(
+        help["workspace_selection"]
+            .as_str()
+            .unwrap()
+            .contains("DAEDAMNESIS_WORKSPACE")
+    );
+    assert_eq!(help["exit_status"]["2"], "invalid_input");
     assert!(Workspace::open(&path).is_err());
 }
 
@@ -239,7 +260,7 @@ fn distinguishes_unknown_experiences_from_invalid_workspace_selection() {
 #[test]
 fn falls_back_to_the_user_home_when_the_data_directory_is_unset_or_empty() {
     let local = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("init")
         .env_remove("DAEDAMNESIS_WORKSPACE")
         .env("LOCALAPPDATA", "")
@@ -286,7 +307,7 @@ fn admits_explicitly_reviewed_knowledge_and_reads_it_in_another_process() {
             "tags": ["build-provenance"],
             "review": review
         });
-        let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
             .arg("--workspace")
             .arg(local.path())
             .arg("admit")
@@ -315,7 +336,7 @@ fn admits_explicitly_reviewed_knowledge_and_reads_it_in_another_process() {
 }
 
 fn admission_command(workspace: &Path) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(workspace)
         .arg("admit")

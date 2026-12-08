@@ -6,7 +6,7 @@ use daedamnesis::{Applicability, ExperienceDraft, Review, Workspace};
 use serde_json::{Value, json};
 
 fn run(path: &Path, command: &[&str], input: &Value) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(command)
@@ -335,7 +335,7 @@ fn simultaneous_identical_requests_publish_one_conflict_and_reject_changed_reuse
 #[test]
 fn help_exposes_conflict_input_validation_bounds_and_retry_requirements() {
     let local = tempfile::tempdir().unwrap();
-    let help = success(run(local.path(), &["help"], &Value::Null));
+    let help = success(run(local.path(), &["help", "--json"], &Value::Null));
     let command = help["commands"]
         .as_array()
         .unwrap()

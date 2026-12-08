@@ -8,7 +8,7 @@ use daedamnesis::Workspace;
 use serde_json::{Value, json};
 
 fn run(path: &Path, command: &[&str], input: &Value) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
         .args(command)

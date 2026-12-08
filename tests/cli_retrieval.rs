@@ -7,10 +7,10 @@ use std::{
 };
 
 fn invoke(path: &Path, command: &str, input: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
-        .arg(command)
+        .args(command.split_whitespace())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -270,7 +270,7 @@ fn rejects_invalid_lexical_queries_as_json_and_help_explains_the_protocol() {
         json!({"keywords":["imports"],"facets":{"platform":"unknown"}}),
         json!({"keywords":["imports"],"unknown":true}),
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
             .arg("--workspace")
             .arg(local.path())
             .arg("retrieve")
@@ -291,7 +291,7 @@ fn rejects_invalid_lexical_queries_as_json_and_help_explains_the_protocol() {
         assert_eq!(result["error"]["code"], "invalid_input");
         assert!(output.stderr.is_empty());
     }
-    let help = invoke(local.path(), "help", json!(null));
+    let help = invoke(local.path(), "help --json", json!(null));
     assert_eq!(help["retrieval"]["default_max_results"], 5);
     assert!(
         help["retrieval"]["normalization"]

@@ -15,10 +15,10 @@ fn command(path: &Path, operation: &str, input: Option<&Value>) -> Output {
 }
 
 fn start(path: &Path, operation: &str, input: Option<&Value>) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .arg("--workspace")
         .arg(path)
-        .arg(operation)
+        .args(operation.split_whitespace())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -481,7 +481,7 @@ fn export_errors_leave_archive_stream_empty_and_help_explains_transport() {
     assert!(result.stdout.is_empty());
     let diagnostic: Value = serde_json::from_slice(&result.stderr).unwrap();
     assert_eq!(diagnostic["error"]["code"], "invalid_workspace");
-    let invalid = Command::new(env!("CARGO_BIN_EXE_daedamnesis"))
+    let invalid = Command::new(env!("CARGO_BIN_EXE_ddm"))
         .args(["export", "unexpected-argument"])
         .output()
         .unwrap();
@@ -489,7 +489,7 @@ fn export_errors_leave_archive_stream_empty_and_help_explains_transport() {
     assert!(invalid.stdout.is_empty());
     let diagnostic: Value = serde_json::from_slice(&invalid.stderr).unwrap();
     assert_eq!(diagnostic["error"]["code"], "invalid_input");
-    let help = command(local.path(), "help", None);
+    let help = command(local.path(), "help --json", None);
     assert!(help.status.success(), "{}", response(&help));
     let help = response(&help);
     assert!(
