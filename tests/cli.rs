@@ -291,22 +291,26 @@ fn falls_back_to_the_user_home_when_the_data_directory_is_unset_or_empty() {
 }
 
 #[test]
-fn admits_explicitly_reviewed_knowledge_and_reads_it_in_another_process() {
+fn admits_reviewed_extraction_without_bundles_and_reads_it_in_another_process() {
     use std::io::Write;
     use std::process::Stdio;
 
     let local = tempfile::tempdir().unwrap();
     assert!(run(local.path(), &["init"]).status.success());
-    for review in [
-        serde_json::json!("human"),
-        serde_json::json!({"trusted_automation": {"pipeline": "review-ci"}}),
+    let draft = extraction_draft();
+    for (request_id, review) in [
+        (
+            "extract-import-tracing-admit-human",
+            serde_json::json!("human"),
+        ),
+        (
+            "extract-import-tracing-admit-automation",
+            serde_json::json!({"trusted_automation": {"pipeline": "review-ci"}}),
+        ),
     ] {
-        let input = serde_json::json!({
-            "content": "Compare imports with the build manifest.",
-            "applicability": {"facets": {"domain": "executable"}, "conditions": ["Build manifest available"]},
-            "tags": ["build-provenance"],
-            "review": review
-        });
+        let mut input = draft["experience"].clone();
+        input["request_id"] = serde_json::json!(request_id);
+        input["review"] = review;
         let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
             .arg("--workspace")
             .arg(local.path())
@@ -328,11 +332,33 @@ fn admits_explicitly_reviewed_knowledge_and_reads_it_in_another_process() {
         assert_eq!(admitted["content"], input["content"]);
         assert_eq!(admitted["tags"], input["tags"]);
         assert_eq!(admitted["review_source"], input["review"]);
-        assert_eq!(admitted["applicability"]["facets"]["domain"], "executable");
+        assert_eq!(admitted["applicability"], input["applicability"]);
+        assert_eq!(admitted["bundle_references"], serde_json::json!([]));
         let read = run(local.path(), &["read", admitted["id"].as_str().unwrap()]);
         assert!(read.status.success(), "{read:?}");
         assert_eq!(response(&read)["result"]["experience"], admitted);
     }
+}
+
+fn extraction_draft() -> Value {
+    serde_json::json!({
+        "experience": {
+            "content": "## Problem or observation\nLocate uses of a statically imported API in a PE binary.\n\n## Conclusion or method\nFind the API's import entry, follow its code references, and inspect any intervening wrappers before interpreting the calling code.\n\n## Limitations\nDynamically resolved APIs and obfuscated dispatch require additional analysis.",
+            "applicability": {
+                "facets": {
+                    "domain": "executable",
+                    "platform": "windows",
+                    "format": "pe",
+                    "toolchain": "disassembler",
+                    "stage": "static_analysis"
+                },
+                "conditions": []
+            },
+            "tags": ["import-tracing"]
+        },
+        "bundles": [],
+        "bundle_references": []
+    })
 }
 
 fn admission_command(workspace: &Path) -> std::process::Child {
@@ -415,7 +441,7 @@ fn rejects_invalid_admissions_without_publishing_experiences() {
     use std::io::Write;
     let local = tempfile::tempdir().unwrap();
     assert!(run(local.path(), &["init"]).status.success());
-    let mut cases = Vec::new();
+    let mut cases = vec![extraction_draft().to_string()];
     for review in [
         serde_json::json!("unreviewed"),
         serde_json::json!({"trusted_automation": {"pipeline": "  "}}),
@@ -457,7 +483,8 @@ fn rejects_invalid_admissions_without_publishing_experiences() {
         assert_eq!(output.status.code(), Some(2), "{input}: {output:?}");
         assert_eq!(response(&output)["error"]["code"], "invalid_input");
     }
-    let reopened = Workspace::open(local.path()).unwrap();
-    let archive: Value = serde_json::from_slice(&reopened.export().unwrap()).unwrap();
+    let exported = run(local.path(), &["export"]);
+    assert!(exported.status.success(), "{exported:?}");
+    let archive: Value = serde_json::from_slice(&exported.stdout).unwrap();
     assert_eq!(archive["experiences"], serde_json::json!([]));
 }
