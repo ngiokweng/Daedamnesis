@@ -4,6 +4,14 @@ Daedamnesis preserves reusable knowledge extracted from reverse engineering so t
 
 ## Knowledge
 
+**Extraction**:
+The distillation of reusable knowledge from a reverse-engineering analysis into **Extraction Drafts**.
+_Avoid_: Session dump, transcript capture
+
+**Extraction Draft**:
+A proposed **Experience** with any associated **Bundle** descriptions or references, prepared for comparison with existing knowledge and review before admission.
+_Avoid_: Admitted Experience, Verification
+
 **Admission**:
 The decision to add an **Experience** to Daedamnesis after its originating analysis has been reviewed; admission does not claim that the Experience is universally valid.
 _Avoid_: Certification, publication
