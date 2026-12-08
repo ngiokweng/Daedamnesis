@@ -61,6 +61,86 @@ fn pin_input(path: &Path, id: &str, references: Value, request_id: &str) -> Valu
 }
 
 #[test]
+fn extraction_combines_new_metadata_with_an_existing_pin_without_discarding_it() {
+    let local = tempfile::tempdir().unwrap();
+    success(local.path(), &["init"], &Value::Null);
+    let existing = bundle(local.path(), "Case-1");
+    let reused = success(local.path(), &["bundle", "read"], &existing["reference"]);
+    let draft = json!({
+        "experience": {
+            "content": "## Problem or observation\nLocate imported APIs and their callers in an ELF binary.\n\n## Conclusion or method\nInspect the import table, then follow references to distinguish callers from wrappers.\n\n## Limitations\nDynamically resolved APIs require additional analysis.",
+            "applicability": {
+                "facets": {"domain": "executable", "platform": "linux", "format": "elf", "stage": "static_analysis"},
+                "conditions": []
+            },
+            "tags": ["import-tracing"]
+        },
+        "bundles": [{
+            "name": "ELF caller inspection", "version": "1.0.0",
+            "usage_contract": {
+                "instructions": "Locate the externally maintained elf-caller-inspection/1.0.0 package. Run python inspect_callers.py INPUT_ELF. Read the JSON array on stdout as import names and referencing call sites; a nonzero exit means analysis failed."
+            },
+            "environment": [{"name": "Python", "requirement": ">=3.12"}],
+            "compatibility": {"platform": "linux", "format": "elf"}
+        }],
+        "bundle_references": [reused["bundle"]["reference"]]
+    });
+    let mut admission = draft["experience"].clone();
+    admission["request_id"] = json!("extract-import-tracing-admit");
+    admission["review"] = json!("human");
+    let admitted = success(local.path(), &["admit"], &admission);
+    let id = admitted["experience"]["id"].as_str().unwrap();
+    assert_eq!(admitted["experience"]["bundle_references"], json!([]));
+
+    let reuse = pin_input(
+        local.path(),
+        id,
+        draft["bundle_references"].clone(),
+        "extract-import-tracing-reuse",
+    );
+    success(local.path(), &["set-bundle-pins"], &reuse);
+    let mut publication = draft["bundles"][0].clone();
+    publication["request_id"] = json!("extract-caller-inspection-create");
+    let created = success(local.path(), &["bundle", "create"], &publication);
+    let current = success(local.path(), &["read", id], &Value::Null);
+    let mut references = current["experience"]["bundle_references"]
+        .as_array()
+        .unwrap()
+        .clone();
+    references.push(created["bundle"]["reference"].clone());
+    let pins = json!({
+        "request_id": "extract-import-tracing-add-caller-inspection",
+        "experience_id": id,
+        "expected_state": current["state_token"],
+        "references": references,
+        "context": {
+            "reason": "Add caller inspection while retaining the applicable import inspector.",
+            "summary": "Associate both exact external tool versions.",
+            "triggering_feedback": null
+        }
+    });
+    success(local.path(), &["set-bundle-pins"], &pins);
+
+    let read = success(local.path(), &["read", id], &Value::Null);
+    let actual = read["experience"]["bundle_references"].as_array().unwrap();
+    assert_eq!(actual.len(), 2);
+    for reference in [&existing["reference"], &created["bundle"]["reference"]] {
+        assert!(actual.contains(reference), "{actual:?}");
+    }
+    let published = success(
+        local.path(),
+        &["bundle", "read"],
+        &created["bundle"]["reference"],
+    );
+    for field in ["name", "usage_contract", "environment"] {
+        assert_eq!(published["bundle"][field], draft["bundles"][0][field]);
+    }
+    assert_eq!(published["bundle"]["compatibility"]["platform"], "linux");
+    assert_eq!(published["bundle"]["compatibility"]["format"], "elf");
+    assert_eq!(published["bundle"]["reference"]["version"], "1.0.0");
+}
+
+#[test]
 fn explicit_pin_changes_preserve_shared_versions_and_original_retrieved_contracts() {
     let local = tempfile::tempdir().unwrap();
     success(local.path(), &["init"], &Value::Null);
