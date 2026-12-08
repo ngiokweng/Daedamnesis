@@ -1,12 +1,12 @@
-//! Bounded metadata-first Applicability retrieval.
+//! Local lexical recall, Applicability filtering, and bounded explained retrieval.
 
-use std::{fs, io};
+use std::{collections::BTreeSet, fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Applicability, BundleReference, BundleVersion, CoreFacets, Experience, ExperienceId,
-    LifecycleState, RetrievalTraceId, Workspace,
+    LifecycleState, RetrievalTraceId, WorkspaceSession,
 };
 
 /// Maximum complete Experience records accepted in a single retrieval request.
@@ -25,6 +25,59 @@ pub struct RetrievalQuery {
     pub max_results: usize,
 }
 
+/// Default shortlist size used by the CLI when no explicit bound is supplied.
+pub const DEFAULT_RETRIEVAL_RESULTS: usize = 5;
+/// Maximum Unicode characters in a candidate's content excerpt.
+pub const MAX_RETRIEVAL_EXCERPT_CHARS: usize = 240;
+const INDEX_VERSION: &str = "experience-lexical-3";
+const MAX_KEYWORD_SOURCE_TOKENS: usize = 5;
+
+/// Keywords are lexical recall inputs, separate from exact tags and Applicability filters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeywordRetrievalQuery {
+    /// Terms searched across tags and content; matching any term is sufficient.
+    pub keywords: Vec<String>,
+    /// Established exact filters, context, and explicit result bound (including zero).
+    pub context: RetrievalQuery,
+}
+
+/// One normalized query term and the indexed tokens that explain its lexical match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeywordMatch {
+    /// Normalized, alias-expanded query term.
+    pub keyword: String,
+    /// At most five matching normalized tag tokens.
+    pub tags: Vec<String>,
+    /// At most five matching normalized content tokens, never the complete body.
+    pub content: Vec<String>,
+}
+
+/// Bounded candidate information for agent-owned selection before reading full content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievalSummary {
+    /// Stable Experience identity.
+    pub experience_id: ExperienceId,
+    /// First at most 240 Unicode characters of the captured content.
+    pub excerpt: String,
+    /// Captured applicability, including limitations and required conditions.
+    pub applicability: Applicability,
+    /// Lifecycle at retrieval time.
+    pub lifecycle: LifecycleState,
+    /// Explanatory lexical and established knowledge-state ranking inputs.
+    pub factors: RankingFactors,
+    /// At most five disagreements, including excluded peers' metadata.
+    pub conflicts: crate::ConflictSummary,
+}
+
+/// Bounded summaries and the immutable trace containing original complete results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievalSummaryResponse {
+    /// At most the requested number of eligible lexical matches.
+    pub results: Vec<RetrievalSummary>,
+    /// Identity for subsequent evidence inspection and original-result reads.
+    pub trace_id: RetrievalTraceId,
+}
+
 /// Contextual usage observations available to the ranking rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageInputs {
@@ -37,6 +90,9 @@ pub struct UsageInputs {
 /// Visible inputs to a deterministic ranking decision, without a composite score.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RankingFactors {
+    /// Matched normalized query terms, with source tokens explaining partial matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyword_matches: Vec<KeywordMatch>,
     /// Core facet names matched explicitly rather than left unrestricted.
     pub matched_facets: Vec<String>,
     /// Required tags present on the Experience.
@@ -108,6 +164,12 @@ pub struct CandidateTrace {
 /// Immutable evidence for interpreting later Feedback without reconstructing current data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetrievalTrace {
+    /// Original lexical inputs, absent on historical structured-only traces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    /// Sorted distinct terms after normalization and the explicit alias mapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normalized_keywords: Vec<String>,
     /// Stable identity addressable by later Feedback.
     pub id: RetrievalTraceId,
     /// Exact supplied query, including its result bound.
@@ -124,6 +186,12 @@ pub struct RetrievalTrace {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExperienceSummary {
+    #[serde(default)]
+    index_version: String,
+    #[serde(default)]
+    tag_tokens: Vec<String>,
+    #[serde(default)]
+    content_tokens: Vec<String>,
     id: ExperienceId,
     applicability: Applicability,
     lifecycle: LifecycleState,
@@ -138,12 +206,23 @@ struct BundleSummary {
     compatibility: CoreFacets,
 }
 
-impl Workspace {
-    /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
-    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
-    /// with stable identity breaking ties.
-    /// Deprecated records remain discoverable; retired records are available through `read` and traces.
-    pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
+impl WorkspaceSession {
+    pub(crate) fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
+        self.retrieve_lexical(query, Vec::new())
+    }
+
+    fn retrieve_lexical(
+        &self,
+        query: RetrievalQuery,
+        keywords: Vec<String>,
+    ) -> io::Result<RetrievalResponse> {
+        let normalized_keywords = normalize(&keywords.join(" "));
+        if !keywords.is_empty() && normalized_keywords.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "keywords must contain letters or numbers",
+            ));
+        }
         if query.max_results > MAX_RETRIEVAL_RESULTS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -197,6 +276,18 @@ impl Workspace {
                     }
                 })
                 .collect::<Vec<_>>();
+            let keyword_matches = normalized_keywords
+                .iter()
+                .filter_map(|keyword| {
+                    let tags = matching_tokens(&summary.tag_tokens, keyword);
+                    let content = matching_tokens(&summary.content_tokens, keyword);
+                    (!tags.is_empty() || !content.is_empty()).then(|| KeywordMatch {
+                        keyword: keyword.clone(),
+                        tags,
+                        content,
+                    })
+                })
+                .collect::<Vec<_>>();
             let exclusions = mismatches
                 .into_iter()
                 .map(|facet| format!("facet:{facet}"))
@@ -219,6 +310,10 @@ impl Workspace {
                     (summary.lifecycle == LifecycleState::Retired)
                         .then(|| "lifecycle:retired".into()),
                 )
+                .chain(
+                    (!normalized_keywords.is_empty() && keyword_matches.is_empty())
+                        .then(|| "keywords:no_match".into()),
+                )
                 .chain(bundle_compatibility.iter().flat_map(|bundle| {
                     bundle.mismatched_facets.iter().map(|facet| {
                         format!(
@@ -229,6 +324,7 @@ impl Workspace {
                 }))
                 .collect::<Vec<_>>();
             let factors = RankingFactors {
+                keyword_matches,
                 matched_facets,
                 matched_tags: query
                     .tags
@@ -261,6 +357,8 @@ impl Workspace {
         candidates.sort_by(|(left_id, left), (right_id, right)| {
             lifecycle_preference(left.lifecycle)
                 .cmp(&lifecycle_preference(right.lifecycle))
+                .then_with(|| right.keyword_matches.len().cmp(&left.keyword_matches.len()))
+                .then_with(|| keyword_tag_evidence(right).cmp(&keyword_tag_evidence(left)))
                 .then_with(|| right.matched_facets.len().cmp(&left.matched_facets.len()))
                 .then_with(|| compatibility_evidence(right).cmp(&compatibility_evidence(left)))
                 .then_with(|| right.usage.helpful.cmp(&left.usage.helpful))
@@ -332,12 +430,14 @@ impl Workspace {
             .collect::<io::Result<Vec<_>>>()?;
         diagnostics.sort_by_key(|candidate| candidate.experience_id);
         let trace = RetrievalTrace {
+            keywords,
+            normalized_keywords,
             id: RetrievalTraceId::new_v4(),
             query,
             candidates: diagnostics,
             results: results.clone(),
-            rule_version: "applicability-4".into(),
-            index_version: "experience-summary-2".into(),
+            rule_version: "lexical-applicability-5".into(),
+            index_version: INDEX_VERSION.into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
         fs::create_dir_all(&directory)?;
@@ -352,8 +452,10 @@ impl Workspace {
         })
     }
 
-    /// Reads preserved decision evidence by identity, or returns no trace for an unknown identity.
-    pub fn read_retrieval_trace(&self, id: RetrievalTraceId) -> io::Result<Option<RetrievalTrace>> {
+    pub(crate) fn read_retrieval_trace(
+        &self,
+        id: RetrievalTraceId,
+    ) -> io::Result<Option<RetrievalTrace>> {
         let path = self
             .experiences
             .parent()
@@ -395,6 +497,9 @@ impl Workspace {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let summary = ExperienceSummary {
+            index_version: INDEX_VERSION.into(),
+            tag_tokens: normalize(&experience.tags.join(" ")),
+            content_tokens: normalize(&experience.content),
             id: experience.id,
             applicability: experience.applicability.clone(),
             lifecycle: experience.lifecycle,
@@ -430,9 +535,15 @@ impl Workspace {
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "invalid Experience filename")
                     })?;
-                if !directory.join(format!("{id}.json")).exists()
-                    || directory.join(format!("{id}.dirty")).exists()
-                {
+                let summary_path = directory.join(format!("{id}.json"));
+                let current = fs::File::open(&summary_path)
+                    .ok()
+                    .and_then(|file| {
+                        serde_json::from_reader::<_, ExperienceSummary>(io::BufReader::new(file))
+                            .ok()
+                    })
+                    .is_some_and(|summary| summary.index_version == INDEX_VERSION);
+                if !current || directory.join(format!("{id}.dirty")).exists() {
                     self.refresh_retrieval_summary(&self.read(id)?.unwrap())?;
                 }
             }
@@ -461,6 +572,43 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+// Aliases are intentionally small and explicit, applied equally to queries and indexed text.
+fn normalize(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            match token {
+                "dll" | "libraries" | "libs" | "lib" => "library",
+                "so" => "library",
+                "win32" | "win64" => "windows",
+                "osx" | "macos" => "mac",
+                _ => token,
+            }
+            .to_string()
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn matching_tokens(tokens: &[String], keyword: &str) -> Vec<String> {
+    tokens
+        .iter()
+        .filter(|token| token.contains(keyword))
+        .take(MAX_KEYWORD_SOURCE_TOKENS)
+        .cloned()
+        .collect()
+}
+
+fn keyword_tag_evidence(factors: &RankingFactors) -> usize {
+    factors
+        .keyword_matches
+        .iter()
+        .filter(|matched| !matched.tags.is_empty())
+        .count()
 }
 
 fn compatibility_evidence(factors: &RankingFactors) -> usize {
@@ -504,4 +652,56 @@ pub(crate) fn match_facets(
     facet!(toolchain);
     facet!(stage);
     (matched, mismatches)
+}
+
+impl crate::Workspace {
+    /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
+    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
+    /// with stable identity breaking ties.
+    /// Deprecated records remain discoverable; retired records are available through `read` and traces.
+    pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
+        self.session()?.retrieve(query)
+    }
+
+    /// Retrieves lexical summaries using any normalized keyword, then exact filters and context.
+    ///
+    /// Lowercase Unicode alphanumeric tokens split punctuation, hyphens and underscores. A term
+    /// matches a substring of an indexed token. Explicit aliases: dll/lib/libs/libraries/so ->
+    /// library, win32/win64 -> windows, osx/macos -> mac. Active records precede Deprecated;
+    /// then more matched terms, tag evidence, established facets, compatibility and usage rank.
+    /// Empty keywords preserve structured retrieval. The bound includes zero and cannot exceed
+    /// 100. Original complete results and all candidate evidence persist in the returned trace.
+    pub fn retrieve_keywords(
+        &self,
+        query: KeywordRetrievalQuery,
+    ) -> io::Result<RetrievalSummaryResponse> {
+        let response = self
+            .session()?
+            .retrieve_lexical(query.context, query.keywords)?;
+        Ok(RetrievalSummaryResponse {
+            trace_id: response.trace_id,
+            results: response
+                .results
+                .into_iter()
+                .map(|result| RetrievalSummary {
+                    experience_id: result.experience.id,
+                    excerpt: result
+                        .experience
+                        .content
+                        .chars()
+                        .take(MAX_RETRIEVAL_EXCERPT_CHARS)
+                        .collect(),
+                    applicability: result.experience.applicability,
+                    lifecycle: result.experience.lifecycle,
+                    factors: result.factors,
+                    conflicts: result.conflicts,
+                })
+                .collect(),
+        })
+    }
+
+    /// Reads preserved decision evidence by identity, or returns no trace for an unknown identity.
+    pub fn read_retrieval_trace(&self, id: RetrievalTraceId) -> io::Result<Option<RetrievalTrace>> {
+        self.session()?.read_retrieval_trace(id)
+    }
 }

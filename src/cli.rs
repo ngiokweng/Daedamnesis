@@ -1,0 +1,456 @@
+//! Command parsing and JSON adaptation for the Workspace application service.
+
+mod applicability;
+mod conflict;
+mod feedback;
+mod historical;
+mod interchange;
+mod pins;
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use daedamnesis::{
+    AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, CoreFacets,
+    DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, ExperienceStateToken,
+    KeywordRetrievalQuery, Platform, RetrievalQuery, Review, ReviewSource, RevisionContext,
+    Toolchain, Workspace,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+mod bundles;
+mod lifecycle;
+
+struct Request {
+    path: PathBuf,
+    operation: Operation,
+}
+
+enum Operation {
+    Help,
+    Export,
+    Import(interchange::ImportInput),
+    Bundle(bundles::Operation),
+    Lifecycle(lifecycle::Operation),
+    Initialize,
+    Open,
+    Read(ExperienceId),
+    Admit(AdmissionInput),
+    Retrieve(RetrievalInput),
+    FullRead(historical::Input),
+    Feedback(feedback::Command),
+    Applicability(applicability::Command),
+    DeclareConflict(conflict::Declaration),
+    UpdateContent(ContentUpdateInput),
+    SetBundlePins(pins::Input),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentUpdateInput {
+    request_id: String,
+    experience_id: ExperienceId,
+    expected_state: ExperienceStateToken,
+    content: String,
+    #[serde(default)]
+    revision: Option<RevisionContext>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionInput {
+    #[serde(default)]
+    request_id: Option<String>,
+    content: String,
+    applicability: Applicability,
+    tags: Vec<String>,
+    review: Review,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetrievalInput {
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
+    facets: CoreFacets,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    context: Vec<String>,
+    #[serde(default = "default_result_limit")]
+    max_results: usize,
+}
+
+fn default_result_limit() -> usize {
+    DEFAULT_RETRIEVAL_RESULTS
+}
+
+struct CliError {
+    code: &'static str,
+    message: String,
+    exit: u8,
+}
+
+impl CliError {
+    fn mutation(error: io::Error) -> Self {
+        let (code, exit) = match error.kind() {
+            io::ErrorKind::WouldBlock => ("stale_state", 6),
+            io::ErrorKind::AlreadyExists => ("request_conflict", 5),
+            io::ErrorKind::NotFound => ("not_found", 3),
+            io::ErrorKind::InvalidInput => ("invalid_input", 2),
+            _ => ("persistence_error", 1),
+        };
+        Self {
+            code,
+            exit,
+            message: error.to_string(),
+        }
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_input",
+            message: message.into(),
+            exit: 2,
+        }
+    }
+}
+
+impl Request {
+    fn parse(arguments: Vec<OsString>) -> Result<Self, CliError> {
+        let mut path = None;
+        let mut positional = Vec::new();
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
+            if argument == "--workspace" {
+                if path.is_some() {
+                    return Err(CliError::invalid("--workspace may be supplied only once"));
+                }
+                path = Some(
+                    arguments
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| CliError::invalid("--workspace requires a nonempty path"))?,
+                );
+            } else {
+                positional.push(argument);
+            }
+        }
+        let command = positional.first().and_then(|value| value.to_str());
+        let operation = match (command, positional.len()) {
+            (Some("help" | "--help" | "-h"), 1) => Operation::Help,
+            (Some("bundle"), 2) => Operation::Bundle(bundles::Operation::parse(
+                positional[1]
+                    .to_str()
+                    .ok_or_else(|| CliError::invalid("invalid bundle command"))?,
+            )?),
+            (
+                Some(
+                    command @ ("lifecycle" | "history" | "revision" | "snapshot"
+                    | "recover-snapshot"),
+                ),
+                1,
+            ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
+            (Some("init"), 1) => Operation::Initialize,
+            (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
+            (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
+            (Some("open"), 1) => Operation::Open,
+            (Some("declare-conflict"), 1) => {
+                Operation::DeclareConflict(conflict::Declaration::parse()?)
+            }
+            (Some("export"), 1) => Operation::Export,
+            (Some("import"), 1) => Operation::Import(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!(
+                        "import requires JSON {{request_id, archive}} on stdin: {error}"
+                    ))
+                })?,
+            ),
+            (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
+            (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
+                Operation::Applicability(applicability::parse(command)?)
+            }
+            (Some("update-content"), 1) => Operation::UpdateContent(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!("update-content requires JSON on stdin: {error}"))
+                })?,
+            ),
+            (Some("admit"), 1) => Operation::Admit(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!(
+                        "admit requires a JSON submission on stdin: {error}"
+                    ))
+                })?,
+            ),
+            (Some("retrieve"), 1) => Operation::Retrieve(
+                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                    CliError::invalid(format!("retrieve requires a JSON query on stdin: {error}"))
+                })?,
+            ),
+            (Some("read"), 2) => {
+                let id = positional[1]
+                    .to_str()
+                    .and_then(|value| ExperienceId::parse_str(value).ok())
+                    .ok_or_else(|| CliError::invalid("read requires a valid Experience UUID"))?;
+                Operation::Read(id)
+            }
+            _ => {
+                return Err(CliError::invalid(
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
+                ));
+            }
+        };
+        let path = match path {
+            Some(path) => PathBuf::from(path),
+            None => default_workspace()?,
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map_err(|error| CliError::invalid(error.to_string()))?
+                .join(path)
+        };
+        Ok(Self { path, operation })
+    }
+
+    fn execute(&self) -> Result<Value, CliError> {
+        if matches!(self.operation, Operation::Help) {
+            return Ok(help());
+        }
+        let workspace = match &self.operation {
+            Operation::Initialize => Workspace::initialize(&self.path),
+            _ => Workspace::open(&self.path),
+        }
+        .map_err(|error| CliError {
+            code: "invalid_workspace",
+            message: error.to_string(),
+            exit: 4,
+        })?;
+        match &self.operation {
+            Operation::Help => unreachable!(),
+            Operation::Export => unreachable!("export uses the archive output stream"),
+            Operation::Import(input) => input.execute(&workspace),
+            Operation::Bundle(operation) => operation.execute(&workspace),
+            Operation::Lifecycle(operation) => operation.execute(&workspace),
+            Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
+            Operation::Feedback(command) => command.execute(&workspace),
+            Operation::FullRead(input) => input.execute(&workspace),
+            Operation::SetBundlePins(input) => input.execute(&workspace),
+            Operation::Applicability(command) => command.execute(&workspace),
+            Operation::DeclareConflict(command) => command.execute(&workspace),
+            Operation::UpdateContent(input) => {
+                let outcome = workspace
+                    .update_content_identified(
+                        &input.request_id,
+                        input.experience_id,
+                        input.expected_state.clone(),
+                        input.content.clone(),
+                        input.revision.clone(),
+                    )
+                    .map_err(CliError::mutation)?;
+                Ok(json!({"experience": outcome.value.experience,
+                    "state_token": outcome.value.state_token, "replayed": outcome.replayed}))
+            }
+            Operation::Admit(input) => {
+                let draft = ExperienceDraft {
+                    content: input.content.clone(),
+                    applicability: input.applicability.clone(),
+                    tags: input.tags.clone(),
+                };
+                let outcome = match &input.request_id {
+                    Some(id) => workspace.admit_identified(id, draft, input.review.clone()),
+                    None => workspace.admit(draft, input.review.clone()).map(|value| {
+                        daedamnesis::IdentifiedOutcome {
+                            value,
+                            replayed: false,
+                        }
+                    }),
+                }
+                .map_err(|error| CliError {
+                    code: if error.kind() == io::ErrorKind::AlreadyExists {
+                        "request_conflict"
+                    } else if error.kind() == io::ErrorKind::InvalidInput {
+                        "invalid_input"
+                    } else {
+                        "persistence_error"
+                    },
+                    message: error.to_string(),
+                    exit: if error.kind() == io::ErrorKind::AlreadyExists {
+                        5
+                    } else if error.kind() == io::ErrorKind::InvalidInput {
+                        2
+                    } else {
+                        1
+                    },
+                })?;
+                Ok(json!({"experience": outcome.value, "replayed": outcome.replayed}))
+            }
+            Operation::Retrieve(input) => {
+                let result = workspace
+                    .retrieve_keywords(KeywordRetrievalQuery {
+                        keywords: input.keywords.clone(),
+                        context: RetrievalQuery {
+                            facets: input.facets.clone(),
+                            tags: input.tags.clone(),
+                            context: input.context.clone(),
+                            max_results: input.max_results,
+                        },
+                    })
+                    .map_err(|error| CliError {
+                        code: if error.kind() == io::ErrorKind::InvalidInput {
+                            "invalid_input"
+                        } else {
+                            "persistence_error"
+                        },
+                        exit: if error.kind() == io::ErrorKind::InvalidInput {
+                            2
+                        } else {
+                            1
+                        },
+                        message: error.to_string(),
+                    })?;
+                Ok(json!(result))
+            }
+            Operation::Read(id) => {
+                let experience = workspace
+                    .read_current(*id)
+                    .map_err(|error| CliError {
+                        code: "persistence_error",
+                        message: error.to_string(),
+                        exit: 1,
+                    })?
+                    .ok_or_else(|| CliError {
+                        code: "not_found",
+                        message: format!("Experience {id} does not exist"),
+                        exit: 3,
+                    })?;
+                Ok(json!(experience))
+            }
+        }
+    }
+}
+
+fn help() -> Value {
+    let mut help = json!({
+        "usage": "daedamnesis [--workspace PATH] COMMAND",
+        "commands": [
+            {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
+            {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID. Optional request_id makes retries safe.", "input": {"request_id": "optional exact nonblank request string", "content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete original admitted Experience JSON record", "replayed": "true for an identical committed retry; false for a new admission"}},
+            {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
+            {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
+            {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
+            {"usage": "full-read", "description": "Read the original complete retrieved result using trace_id and experience_id JSON on stdin; current status is separate. See historical_reads for input, output and errors."},
+            {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
+            {"usage": "lifecycle | history | revision | snapshot | recover-snapshot", "description": "Reasoned lifecycle transitions and bounded history inspection/recovery from JSON on stdin; see lifecycle_history for full input shapes and retry semantics."},
+            {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
+            {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
+        ],
+        "bundles": bundles::help(),
+        "historical_reads": historical::help(),
+        "lifecycle_history": lifecycle::help(),
+        "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
+        "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
+        "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
+        "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
+        "values": {
+            "facets": {
+                "domain": [AnalysisDomain::Executable, AnalysisDomain::Firmware, AnalysisDomain::Protocol],
+                "platform": [Platform::Android, Platform::Linux, Platform::MacOs, Platform::Windows, Platform::BareMetal],
+                "format": [ArtifactFormat::Apk, ArtifactFormat::Elf, ArtifactFormat::MachO, ArtifactFormat::Pe, ArtifactFormat::Raw],
+                "toolchain": [Toolchain::Disassembler, Toolchain::Decompiler, Toolchain::Debugger],
+                "stage": [AnalysisStage::Triage, AnalysisStage::StaticAnalysis, AnalysisStage::DynamicAnalysis]
+            },
+            "review_source": [ReviewSource::Human, ReviewSource::TrustedAutomation { pipeline: "nonempty pipeline name".into() }]
+        },
+        "review_policy": "Admission requires an explicitly reviewed originating analysis, by a human or named trusted automation. Review declarations describe external review; Daedamnesis does not perform it.",
+        "identified_writes": "Supply optional request_id in admit JSON. Identifiers are exact nonblank strings scoped to the selected workspace. Retry the same operation and complete input with the same identifier after a lost response or persistence error: the original committed Experience is returned with replayed=true, even after later edits. Different operation or payload with that identifier fails as request_conflict. Use different identifiers for intentionally distinct admissions with identical content. Omit request_id to perform a new admission each time. Once committed, interrupted effects recover before later operations; an error can mean the decision committed. Local retry identities remain local and are not exported with knowledge.",
+        "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state", "7": "already_exists"}
+    });
+    feedback::extend_help(&mut help);
+    interchange::extend_help(&mut help);
+    applicability::extend_help(&mut help);
+    pins::extend_help(&mut help);
+    conflict::extend_help(&mut help);
+    help
+}
+
+fn default_workspace() -> Result<PathBuf, CliError> {
+    if let Some(path) = std::env::var_os("DAEDAMNESIS_WORKSPACE") {
+        return if path.is_empty() {
+            Err(CliError::invalid(
+                "DAEDAMNESIS_WORKSPACE must be a nonempty path",
+            ))
+        } else {
+            Ok(PathBuf::from(path))
+        };
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+        });
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        });
+    let base = base.filter(|path| path.is_absolute()).ok_or_else(|| {
+        CliError::invalid("cannot resolve per-user data directory; select --workspace PATH")
+    })?;
+    Ok(base.join("daedamnesis").join("workspace"))
+}
+
+/// Executes one noninteractive request; export reserves stdout for archive bytes.
+pub(crate) fn run() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut command = arguments.iter();
+    let export_requested = loop {
+        match command.next() {
+            Some(argument) if argument == "--workspace" => {
+                command.next();
+            }
+            Some(argument) => break argument == "export",
+            None => break false,
+        }
+    };
+    let request = Request::parse(arguments);
+    if let Ok(request) = &request
+        && matches!(request.operation, Operation::Export)
+    {
+        return interchange::export(&request.path);
+    }
+    let mut path = None;
+    let result = request.and_then(|request| {
+        let result = request.execute();
+        path = Some(request.path.canonicalize().unwrap_or(request.path));
+        result
+    });
+    let (response, exit) = match result {
+        Ok(result) => (json!({"ok": true, "workspace": path, "result": result}), 0),
+        Err(error) => (
+            json!({"ok": false, "workspace": path, "error": {"code": error.code, "message": error.message}}),
+            error.exit,
+        ),
+    };
+    let mut output: Box<dyn Write> = if export_requested {
+        Box::new(io::stderr().lock())
+    } else {
+        Box::new(io::stdout().lock())
+    };
+    if serde_json::to_writer(&mut output, &response).is_err() || writeln!(output).is_err() {
+        eprintln!("could not write the JSON response");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::from(exit)
+}

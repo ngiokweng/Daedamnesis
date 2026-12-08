@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BundleReference, ExperienceId, FeedbackId, RetrievalTrace, RetrievalTraceId, UsageInputs,
-    Workspace,
+    WorkspaceSession,
 };
 
 /// Maximum compact observations included per Experience in lookup or retrieval.
@@ -45,14 +45,22 @@ pub enum FeedbackTriage {
     /// Initial submission awaiting contextual diagnosis.
     Reported,
     /// Evidence supports the original category.
-    Confirmed { reason: String },
+    Confirmed {
+        /// Evidence supporting the original category.
+        reason: String,
+    },
     /// Evidence supports a different category, preserving the original submission.
     Reclassified {
+        /// Diagnosed cause, distinct from the submitted category.
         category: FeedbackCategory,
+        /// Evidence supporting the revised diagnosis.
         reason: String,
     },
     /// Available evidence cannot establish a cause.
-    Unresolved { reason: String },
+    Unresolved {
+        /// Why the available evidence cannot establish a cause.
+        reason: String,
+    },
 }
 
 /// Observed outcome supplied by an external Bundle runner.
@@ -79,7 +87,8 @@ pub struct ExternalBundleResult {
 }
 
 /// Contextual observation submitted against an existing Experience.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FeedbackDraft {
     /// Applied or expected Experience, including an excluded retrieval candidate.
     pub experience_id: ExperienceId,
@@ -137,7 +146,7 @@ pub struct Feedback {
 }
 
 /// Full report together with its exact preserved retrieval context for maintenance review.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedbackDiagnostics {
     /// Original observation and current explicit diagnosis.
     pub feedback: Feedback,
@@ -232,9 +241,14 @@ impl FeedbackSummary {
     }
 }
 
-impl Workspace {
-    /// Validates and persists a contextual report, without modifying its Experience.
-    pub fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
+impl WorkspaceSession {
+    pub(crate) fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
+        let feedback = self.prepare_feedback(draft)?;
+        self.persist_feedback(&feedback, true)?;
+        Ok(feedback)
+    }
+
+    fn prepare_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
         let experience = self.read(draft.experience_id)?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "unknown Feedback Experience")
         })?;
@@ -280,12 +294,10 @@ impl Workspace {
             triage: FeedbackTriage::Reported,
             maintenance_event: maintenance_event(id, draft.experience_id, draft.outcome),
         };
-        self.persist_feedback(&feedback, true)?;
         Ok(feedback)
     }
 
-    /// Returns a complete report by identity, or no record if it is unknown.
-    pub fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
+    pub(crate) fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
         let file = match fs::File::open(self.feedback_path(id)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -301,8 +313,17 @@ impl Workspace {
         Ok(Some(feedback))
     }
 
-    /// Records a reasoned diagnosis without changing any submitted field or underlying knowledge.
-    pub fn triage_feedback(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
+    pub(crate) fn triage_feedback(
+        &self,
+        id: FeedbackId,
+        triage: FeedbackTriage,
+    ) -> io::Result<Feedback> {
+        let feedback = self.prepare_triage(id, triage)?;
+        self.persist_feedback(&feedback, false)?;
+        Ok(feedback)
+    }
+
+    fn prepare_triage(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
         let mut feedback = self
             .read_feedback(id)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown Feedback identity"))?;
@@ -311,12 +332,40 @@ impl Workspace {
         }
         validate_triage(feedback.initial_category, &triage).map_err(input_error)?;
         feedback.triage = triage;
-        self.persist_feedback(&feedback, false)?;
         Ok(feedback)
     }
 
-    /// Returns a report and its immutable Retrieval Trace; never reruns retrieval to infer a cause.
-    pub fn feedback_diagnostics(&self, id: FeedbackId) -> io::Result<Option<FeedbackDiagnostics>> {
+    fn feedback_mutation(
+        &self,
+        feedback: Feedback,
+        create: bool,
+    ) -> io::Result<crate::replay::PreparedMutation<Feedback>> {
+        use crate::replay::{MutationEffect, PreparedMutation};
+        let path = PathBuf::from("feedback")
+            .join("records")
+            .join(format!("{}.json", feedback.id));
+        let value = serde_json::to_value(&feedback)?;
+        Ok(PreparedMutation {
+            effects: vec![if create {
+                MutationEffect::Create { path, value }
+            } else {
+                MutationEffect::Replace { path, value }
+            }],
+            // Recovery derives counts from the authoritative fixed report, so a retry
+            // cannot increment usage or create another maintenance trigger.
+            dirty: vec![
+                PathBuf::from("feedback")
+                    .join("summaries")
+                    .join(format!("{}.dirty", feedback.experience_id)),
+            ],
+            value: feedback,
+        })
+    }
+
+    pub(crate) fn feedback_diagnostics(
+        &self,
+        id: FeedbackId,
+    ) -> io::Result<Option<FeedbackDiagnostics>> {
         let Some(feedback) = self.read_feedback(id)? else {
             return Ok(None);
         };
@@ -334,8 +383,7 @@ impl Workspace {
         Ok(Some(FeedbackDiagnostics { feedback, trace }))
     }
 
-    /// Returns bounded recent observations and outcome counts for an existing Experience.
-    pub fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
+    pub(crate) fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
         if self.read(id)?.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -574,4 +622,64 @@ pub(crate) fn validate_feedback(report: &Feedback) -> Result<(), &'static str> {
         return Err("Feedback maintenance event disagrees with submission");
     }
     Ok(())
+}
+
+impl crate::Workspace {
+    /// Validates and persists a contextual report, without modifying its Experience.
+    pub fn submit_feedback(&self, draft: FeedbackDraft) -> io::Result<Feedback> {
+        self.session()?.submit_feedback(draft)
+    }
+
+    /// Records one contextual report per request, replaying its original result on identical retries.
+    ///
+    /// The exact nonblank identifier is workspace-scoped. Different input or operation returns
+    /// `AlreadyExists`; a publication error may follow a committed decision, so retry unchanged.
+    pub fn submit_feedback_identified(
+        &self,
+        request_id: &str,
+        draft: FeedbackDraft,
+    ) -> io::Result<crate::IdentifiedOutcome<Feedback>> {
+        let session = self.session()?;
+        session.identified(request_id, "feedback/submit/v1", &draft, || {
+            let feedback = session.prepare_feedback(draft.clone())?;
+            session.feedback_mutation(feedback, true)
+        })
+    }
+
+    /// Returns a complete report by identity, or no record if it is unknown.
+    pub fn read_feedback(&self, id: FeedbackId) -> io::Result<Option<Feedback>> {
+        self.session()?.read_feedback(id)
+    }
+
+    /// Records a reasoned diagnosis without changing any submitted field or underlying knowledge.
+    pub fn triage_feedback(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
+        self.session()?.triage_feedback(id, triage)
+    }
+
+    /// Records a diagnosis once per request and replays its original result after later triage.
+    ///
+    /// The request includes the report identity and complete diagnosis. Reusing a nonblank
+    /// workspace-scoped identifier for different input or another operation returns `AlreadyExists`.
+    pub fn triage_feedback_identified(
+        &self,
+        request_id: &str,
+        id: FeedbackId,
+        triage: FeedbackTriage,
+    ) -> io::Result<crate::IdentifiedOutcome<Feedback>> {
+        let session = self.session()?;
+        session.identified(request_id, "feedback/triage/v1", &(id, &triage), || {
+            let feedback = session.prepare_triage(id, triage.clone())?;
+            session.feedback_mutation(feedback, false)
+        })
+    }
+
+    /// Returns a report and its immutable Retrieval Trace; never reruns retrieval to infer a cause.
+    pub fn feedback_diagnostics(&self, id: FeedbackId) -> io::Result<Option<FeedbackDiagnostics>> {
+        self.session()?.feedback_diagnostics(id)
+    }
+
+    /// Returns bounded recent observations and outcome counts for an existing Experience.
+    pub fn feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
+        self.session()?.feedback_summary(id)
+    }
 }

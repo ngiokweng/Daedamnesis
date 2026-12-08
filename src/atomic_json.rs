@@ -31,12 +31,20 @@ impl PreparedJson {
 
     /// Publishes prepared bytes atomically, honoring immutable creation or deliberate replacement.
     pub(crate) fn publish(self, mode: Publication) -> io::Result<()> {
-        match mode {
-            Publication::Create => self.pending.persist_noclobber(self.destination),
-            Publication::Replace => self.pending.persist(self.destination),
+        let directory = self.destination.parent().unwrap();
+        let published = match mode {
+            Publication::Create => self.pending.persist_noclobber(&self.destination),
+            Publication::Replace => self.pending.persist(&self.destination),
         }
-        .map(|_| ())
-        .map_err(|error| error.error)
+        .map_err(|error| error.error)?;
+        // Flush the published file as well as the prepared bytes. On Unix the directory
+        // entry also needs a sync before a journal decision can authorize later effects.
+        published.sync_all()?;
+        #[cfg(unix)]
+        std::fs::File::open(directory)?.sync_all()?;
+        #[cfg(not(unix))]
+        let _ = directory;
+        Ok(())
     }
 }
 

@@ -1,10 +1,14 @@
 //! Explicit disagreement without merging or replacing independently reviewed Experiences.
 
-use std::{fs, io};
+use std::{fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CandidateTrace, ConflictId, ExperienceId, Workspace};
+use crate::replay::{MutationEffect, PreparedMutation};
+use crate::{
+    CandidateTrace, ConflictId, ExperienceId, ExperienceStateToken, IdentifiedOutcome,
+    WorkspaceSession,
+};
 
 /// Maximum conflict contexts accompanying one complete retrieval result.
 pub const MAX_VISIBLE_CONFLICTS: usize = 5;
@@ -40,9 +44,25 @@ pub struct ConflictSummary {
     pub entries: Vec<ConflictContext>,
 }
 
-impl Workspace {
-    /// Declares disagreement between existing distinct Experiences without changing their content.
-    pub fn declare_conflict(
+impl WorkspaceSession {
+    pub(crate) fn declare_conflict(
+        &self,
+        left: ExperienceId,
+        right: ExperienceId,
+        reason: String,
+    ) -> io::Result<ExperienceConflict> {
+        let conflict = self.prepare_conflict(left, right, reason)?;
+        let directory = self.experiences.parent().unwrap().join("conflicts");
+        fs::create_dir_all(&directory)?;
+        crate::atomic_json::write(
+            &directory.join(format!("{}.json", conflict.id)),
+            &conflict,
+            crate::atomic_json::Publication::Create,
+        )?;
+        Ok(conflict)
+    }
+
+    fn prepare_conflict(
         &self,
         left: ExperienceId,
         right: ExperienceId,
@@ -59,20 +79,12 @@ impl Workspace {
                 "conflict requires two known distinct Experiences and a reason of 1..1024 bytes",
             ));
         }
-        let conflict = ExperienceConflict {
+        Ok(ExperienceConflict {
             id: ConflictId::new_v4(),
             left: left.min(right),
             right: left.max(right),
             reason,
-        };
-        let directory = self.experiences.parent().unwrap().join("conflicts");
-        fs::create_dir_all(&directory)?;
-        crate::atomic_json::write(
-            &directory.join(format!("{}.json", conflict.id)),
-            &conflict,
-            crate::atomic_json::Publication::Create,
-        )?;
-        Ok(conflict)
+        })
     }
 
     pub(crate) fn stored_conflicts(&self) -> io::Result<Vec<ExperienceConflict>> {
@@ -81,5 +93,56 @@ impl Workspace {
             false,
             |c: &ExperienceConflict| c.id.to_string(),
         )
+    }
+}
+
+impl crate::Workspace {
+    /// Declares disagreement once using current read tokens for both Experiences.
+    /// Returns the original declaration on identical retries before checking current state.
+    /// New stale requests fail with `WouldBlock`; neither Experience is modified.
+    pub fn declare_conflict_identified(
+        &self,
+        request_id: &str,
+        left: ExperienceId,
+        expected_left_state: ExperienceStateToken,
+        right: ExperienceId,
+        expected_right_state: ExperienceStateToken,
+        reason: String,
+    ) -> io::Result<IdentifiedOutcome<ExperienceConflict>> {
+        let session = self.session()?;
+        session.identified(
+            request_id,
+            "declare-conflict/v1",
+            &(
+                &left,
+                &expected_left_state,
+                &right,
+                &expected_right_state,
+                &reason,
+            ),
+            || {
+                let conflict = session.prepare_conflict(left, right, reason.clone())?;
+                session.require_current(left, &expected_left_state)?;
+                session.require_current(right, &expected_right_state)?;
+                Ok(PreparedMutation {
+                    effects: vec![MutationEffect::Create {
+                        path: PathBuf::from("conflicts").join(format!("{}.json", conflict.id)),
+                        value: serde_json::to_value(&conflict)?,
+                    }],
+                    dirty: vec![],
+                    value: conflict,
+                })
+            },
+        )
+    }
+
+    /// Declares disagreement between existing distinct Experiences without changing their content.
+    pub fn declare_conflict(
+        &self,
+        left: ExperienceId,
+        right: ExperienceId,
+        reason: String,
+    ) -> io::Result<ExperienceConflict> {
+        self.session()?.declare_conflict(left, right, reason)
     }
 }
