@@ -95,6 +95,8 @@ All five fields are required. `name` and `usage_contract.instructions` must be n
 
 The Usage Contract explains how an external tool locates the package, invokes it, supplies inputs, and interprets outputs and failures. Record actual environment requirements and compatibility. Daedamnesis publishes metadata; package storage, file layout, runtime adapters, and execution remain external, as established in [ADR-0002](adr/0002-independent-bundles-with-external-execution.md).
 
+For an existing tool, obtain its stable identity and exact version from library results, then confirm its metadata with `bundle read` before copying `result.bundle.reference` into `bundle_references`. Multiple Experiences can reuse that same reference. Do not invent an identity, substitute `latest`, change the version's case, or silently select a newer version when the requested one is absent.
+
 ## Candidate comparison
 
 After drafting and before knowledge mutations, query `ddm retrieve` using discriminating words from the method or conclusion and confirmed applicability context. For example:
@@ -147,25 +149,77 @@ For a new admission, take `content`, `applicability`, and `tags` directly from t
 
 Use `"human"` only after actual human review. The other admissible declaration is `{"trusted_automation": {"pipeline": "name-of-actually-authorized-reviewer"}}`; do not invent authorization or use an empty name. Unreviewed drafts are not admission requests.
 
-Publish new Bundle metadata with `bundle create`, using the Bundle draft's fields plus a fresh `request_id`; read the assigned identity and exact version from its response. Use `bundle publish` with an existing identity for a new version of that same external package. Existing published versions are immutable; publishing does not update Experience pins.
+### Bundle publication and association
 
-After admitting an Experience, use `read EXPERIENCE_ID` to obtain its current state token, then call `set-bundle-pins` with the complete intended set of new and existing exact Bundle references. This is a separate operation: admission creates no Bundle pins. For example, after substituting actual response values:
+For knowledge without a reusable tool, keep both draft Bundle arrays empty, admit the reviewed Experience, and finish without publication or pin maintenance. Admission creates no Bundle pins, including when the extraction draft contains Bundle metadata or references.
+
+For a new tool, send only its metadata plus a fresh `request_id` to `bundle create`. For the illustrative package above, the command-specific object is:
+
+```json
+{
+  "request_id": "extract-import-inspection-create-001",
+  "name": "PE import inspection",
+  "version": "1.0.0",
+  "usage_contract": {
+    "instructions": "Locate the externally maintained pe-import-inspection/1.0.0 package. Run python inspect_imports.py INPUT_PE. Read the JSON array on stdout as import names and referencing call sites; a nonzero exit means analysis failed."
+  },
+  "environment": [{"name": "Python", "requirement": ">=3.12"}],
+  "compatibility": {"platform": "windows", "format": "pe"}
+}
+```
+
+Check `ok`, then retain `result.bundle.reference`, including its assigned `id` and exact `version`. If the response is lost, repeat this same create request unchanged; a new request identifier would create another independent identity. A later Admission or pin failure does not undo successful publication, so continue using the returned reference rather than creating the Bundle again.
+
+To reuse a published version, send its known reference to `bundle read`:
+
+```json
+{"id": "EXISTING_BUNDLE_UUID_FROM_LIBRARY", "version": "Case-1"}
+```
+
+Inspect `result.bundle` for its Usage Contract, environment, and compatibility, and copy its actual `reference` into the draft. `Case-1` is an illustrative exact version; use the version actually read from the library. An unknown identity or unpublished version fails `not_found`; it does not resolve to another version.
+
+After the reviewed Admission shown above, use its returned `result.experience.id` with `read EXPERIENCE_ID`. Take `result.state_token` from that current read, then call `set-bundle-pins` with the complete intended set of new and existing exact Bundle references. For a draft using both the newly created tool and an existing tool, substitute actual response values into:
 
 ```json
 {
   "request_id": "extract-import-tracing-pins-001",
   "experience_id": "EXPERIENCE_UUID_FROM_ADMISSION",
   "expected_state": "STATE_TOKEN_FROM_CURRENT_READ",
-  "references": [{"id": "BUNDLE_UUID_FROM_PUBLICATION", "version": "1.0.0"}],
+  "references": [
+    {"id": "BUNDLE_UUID_FROM_PUBLICATION", "version": "1.0.0"},
+    {"id": "EXISTING_BUNDLE_UUID_FROM_LIBRARY", "version": "Case-1"}
+  ],
   "context": {
-    "reason": "Associate the reusable import-inspection tool with this method.",
-    "summary": "Pin the independently published Bundle version.",
+    "reason": "Associate the applicable external tools with this method.",
+    "summary": "Pin the newly published and reused exact Bundle versions.",
     "triggering_feedback": null
   }
 }
 ```
 
-Placeholder values above must be replaced, not submitted literally. Skip pinning when there are no associated Bundles. For an existing Experience, preserve its other applicable pins when constructing the complete set; do not replace them with only the newly added reference.
+Placeholder values above must be replaced, not submitted literally. Check the pin result, then `read EXPERIENCE_ID` to verify `result.experience.bundle_references`; read each exact reference with `bundle read` to obtain its external Usage Contract. These commands publish and associate metadata; they do not execute the illustrative package.
+
+When adding a tool to an existing Experience, start with its current read's `bundle_references`, retain every other applicable reference, and include the new reference in the complete `references` array. Sending only the new reference replaces the old set. An explicit empty array removes all pins; an unchanged set succeeds without creating a Revision Record or changing the state token. Unknown versions and stale requests leave the pins unchanged. After `stale_state`, reread and reconsider the entire intended set with a new request identifier.
+
+Publish a new version of the same external package through `bundle publish`, using its existing identity and the complete metadata for that version. For example:
+
+```json
+{
+  "request_id": "extract-import-inspection-publish-002",
+  "id": "BUNDLE_UUID_FROM_PUBLICATION",
+  "name": "PE import inspection",
+  "version": "2.0.0",
+  "usage_contract": {
+    "instructions": "Locate the externally maintained pe-import-inspection/2.0.0 package. Run python inspect_imports.py --input INPUT_PE. Read the JSON array on stdout as import names and referencing call sites; a nonzero exit means analysis failed."
+  },
+  "environment": [{"name": "Python", "requirement": ">=3.12"}],
+  "compatibility": {"platform": "windows", "format": "pe"}
+}
+```
+
+This version is also illustrative: publish only metadata for an actual external package. Read the returned reference. Existing published versions are immutable, and publication leaves all Experience pins unchanged. Experiences sharing `1.0.0` continue to use it until individually updated through `set-bundle-pins`. To upgrade one, read its current state, replace the selected reference with the actual `2.0.0` publication reference, preserve its other applicable pins, and submit a distinct pin request. Read both Experiences to verify that the other still references `1.0.0`.
+
+### Comparison maintenance
 
 Use these existing commands for comparison outcomes:
 
