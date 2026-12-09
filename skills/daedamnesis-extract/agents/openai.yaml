@@ -1,0 +1,4 @@
+interface:
+  display_name: "Daedamnesis: Extract Experiences"
+  short_description: "Distill source material into reviewed, reusable knowledge"
+  default_prompt: "Use $daedamnesis-extract to distill reusable knowledge from the supplied material, compare existing Experiences, and admit reviewed knowledge or return pending drafts."
