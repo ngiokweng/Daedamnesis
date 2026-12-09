@@ -6,6 +6,7 @@ mod feedback;
 mod historical;
 mod interchange;
 mod pins;
+mod skills;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -32,6 +33,7 @@ struct Request {
 enum Operation {
     Help,
     JsonHelp,
+    InstallSkills(skills::Install),
     Export,
     Import(interchange::ImportInput),
     Bundle(bundles::Operation),
@@ -147,6 +149,9 @@ impl Request {
             (Some("help" | "--help" | "-h"), 2) if positional[1].to_str() == Some("--json") => {
                 Operation::JsonHelp
             }
+            (Some("skill"), _) => {
+                Operation::InstallSkills(skills::Install::parse(&positional[1..])?)
+            }
             (Some("bundle"), 2) => Operation::Bundle(bundles::Operation::parse(
                 positional[1]
                     .to_str()
@@ -204,11 +209,19 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export or import; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export, import or skill; use --help for command details",
                 ));
             }
         };
-        if matches!(operation, Operation::Help | Operation::JsonHelp) {
+        if matches!(
+            operation,
+            Operation::Help | Operation::JsonHelp | Operation::InstallSkills(_)
+        ) {
+            if matches!(operation, Operation::InstallSkills(_)) && path.is_some() {
+                return Err(CliError::invalid(
+                    "skill install does not use --workspace; --project selects the current directory",
+                ));
+            }
             return Ok(Self {
                 path: PathBuf::new(),
                 operation,
@@ -232,6 +245,9 @@ impl Request {
         if matches!(self.operation, Operation::JsonHelp) {
             return Ok(help());
         }
+        if let Operation::InstallSkills(install) = &self.operation {
+            return install.execute();
+        }
         let workspace = match &self.operation {
             Operation::Initialize => Workspace::initialize(&self.path),
             _ => Workspace::open(&self.path),
@@ -242,7 +258,7 @@ impl Request {
             exit: 4,
         })?;
         match &self.operation {
-            Operation::Help | Operation::JsonHelp => unreachable!(),
+            Operation::Help | Operation::JsonHelp | Operation::InstallSkills(_) => unreachable!(),
             Operation::Export => unreachable!("export uses the archive output stream"),
             Operation::Import(input) => input.execute(&workspace),
             Operation::Bundle(operation) => operation.execute(&workspace),
@@ -366,7 +382,7 @@ fn help() -> Value {
         "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
         "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
-        "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
+        "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path; null for help and skill installation", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed or no workspace is used", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The default is shared across projects; init is explicit.",
         "values": {
             "facets": {
@@ -387,6 +403,7 @@ fn help() -> Value {
     applicability::extend_help(&mut help);
     pins::extend_help(&mut help);
     conflict::extend_help(&mut help);
+    skills::extend_help(&mut help);
     help
 }
 
@@ -428,6 +445,11 @@ Bundles and interchange:
   export                       Write a workspace archive to stdout
   import                       Import an archive from JSON
 
+Agent skills (no workspace or stdin required):
+  skill install --project      Install both bundled skills in .agents/skills here
+  skill install --global       Install both bundled skills in ~/.agents/skills
+  --force                      Replace differing bundled files during installation
+
 Options:
   --workspace PATH             Select a workspace (overrides DAEDAMNESIS_WORKSPACE)
   help --json                  Print the complete machine-readable command schema
@@ -435,6 +457,7 @@ Options:
 
 Examples:
   ddm --workspace .\knowledge init
+  ddm skill install --project
   Get-Content request.json | ddm --workspace .\knowledge admit
   Get-Content query.json | ddm --workspace .\knowledge retrieve"
 }
@@ -516,7 +539,9 @@ pub(crate) fn run() -> ExitCode {
     let mut path = None;
     let result = request.and_then(|request| {
         let result = request.execute();
-        path = Some(request.path.canonicalize().unwrap_or(request.path));
+        if !matches!(request.operation, Operation::InstallSkills(_)) {
+            path = Some(request.path.canonicalize().unwrap_or(request.path));
+        }
         result
     });
     let (response, exit) = match result {
