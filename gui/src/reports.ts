@@ -5,6 +5,7 @@ export type AgentReport = {
   id: string; sequence: number; activity_sequence: number; workspace: string; experience_id: string; snapshot_id: string;
   statistics_group: string; started_at: number; status: ReportStatus;
   completion: { outcome: Exclude<ReportStatus, 'pending'>; completed_at: number; feedback_id: string | null } | null;
+  corrections: { activity_sequence: number; agent: string; reason: string; outcome: Exclude<ReportStatus, 'pending'>; recorded_at: number; feedback_id: string | null }[];
   interpretations: { activity_sequence: number; reviewer: string; interpretation: string; recorded_at: number }[];
   start: { reason: string; agent: string; task: string; session: string; selection: { source: string; trace_id?: string } };
 };
