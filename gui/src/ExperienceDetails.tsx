@@ -34,6 +34,5 @@ export function ExperienceDetails({ current, onEdit }: { current: CurrentExperie
     <details><summary>Maintenance reasons ({experience.revisions.length})</summary>
       {experience.revisions.length ? <ol>{experience.revisions.map(revision => <li key={revision.id}><strong>{revision.context.summary}</strong><p>{revision.context.reason}</p>{revision.context.triggering_feedback && <p>Triggering Feedback: <code>{revision.context.triggering_feedback}</code></p>}</li>)}</ol> : <p>No meaningful revisions recorded.</p>}
     </details>
-    <p className="availability">Agent Report metrics will appear when reporting is available.</p>
   </>;
 }

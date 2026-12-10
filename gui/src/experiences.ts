@@ -1,4 +1,5 @@
 export type Lifecycle = 'active' | 'deprecated' | 'retired';
+export type ReportMetrics = { usage: number; success: number; failure: number; pending: number; cancelled: number; inconclusive: number };
 export type ManagedExperience = {
   id: string;
   title: string;
@@ -7,9 +8,10 @@ export type ManagedExperience = {
   tags: string[];
   created_at: number;
   updated_at: number;
+  report_metrics: ReportMetrics;
 };
 export type ManagementPage = { items: ManagedExperience[]; total: number; offset: number; page_size: number };
-export type Experience = ManagedExperience & {
+export type Experience = Omit<ManagedExperience, 'report_metrics'> & {
   content: string;
   bundle_references: { id: string; version: string }[];
   lifecycle_reason: string | null;

@@ -187,7 +187,10 @@ impl Archive {
             require(
                 match &report.completion {
                     None => report.status == ReportStatus::Pending,
-                    Some(completion) => completion.outcome.status() == report.status && completion.completed_at >= report.started_at,
+                    Some(completion) => {
+                        completion.outcome.status() == report.status
+                            && completion.completed_at >= report.started_at
+                    }
                 },
                 "report completion disagrees with status or system time",
             )?;
