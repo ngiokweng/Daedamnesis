@@ -75,3 +75,86 @@ fn polling_reopens_authoritative_reports_and_keeps_history_pages_stable() {
     assert_eq!(latest.page.items, vec![second]);
     assert_eq!(latest.new_activity, 0);
 }
+
+#[test]
+fn completion_activity_counts_departures_and_preserves_the_pending_reading_view() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let experience = workspace
+        .admit(
+            ExperienceDraft {
+                title: "Method".into(),
+                content: "Inspect imports".into(),
+                applicability: Applicability::default(),
+                tags: vec![],
+            },
+            Review::Human,
+        )
+        .unwrap();
+    let selected = workspace
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let report = workspace
+        .start_report(
+            "start",
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id: experience.id,
+                    content_id: selected.content_id,
+                    statistics_group: selected.statistics_group,
+                },
+                reason: "Identify runtime".into(),
+                agent: "agent".into(),
+                task: "task".into(),
+                session: "session".into(),
+            },
+        )
+        .unwrap()
+        .value;
+    let initial = workspace
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap();
+    workspace
+        .complete_report("finish", report.id, ReportOutcome::Success)
+        .unwrap();
+    workspace
+        .complete_report("finish", report.id, ReportOutcome::Success)
+        .unwrap();
+    let pending_query = ReportQuery {
+        status: Some(ReportStatus::Pending),
+        ..Default::default()
+    };
+    let pending = workspace
+        .poll_reports(pending_query.clone(), Some(initial.activity_cursor))
+        .unwrap();
+    assert_eq!(pending.new_activity, 1);
+    assert_eq!(pending.page.items[0].status, ReportStatus::Pending);
+    assert_eq!(pending.page.items[0].completion, None);
+    assert_eq!(
+        workspace
+            .poll_reports(pending_query, None)
+            .unwrap()
+            .page
+            .total,
+        0
+    );
+    let success = workspace
+        .poll_reports(
+            ReportQuery {
+                status: Some(ReportStatus::Success),
+                ..Default::default()
+            },
+            Some(initial.activity_cursor),
+        )
+        .unwrap();
+    assert_eq!(success.new_activity, 1);
+    assert_eq!(success.page.total, 0);
+    assert_eq!(success.latest_report_id, Some(report.id));
+    let reopened = Workspace::open(local.path())
+        .unwrap()
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap();
+    assert_eq!(reopened.page.items[0].status, ReportStatus::Success);
+    assert!(reopened.activity_cursor > initial.activity_cursor);
+}

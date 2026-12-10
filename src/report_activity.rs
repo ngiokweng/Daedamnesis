@@ -123,9 +123,12 @@ impl Workspace {
             report.status = event.status;
             report.activity_sequence = event.sequence;
             report.activity.retain(|e| e.sequence <= cursor);
+            if report.activity.len() == 1 {
+                report.completion = None;
+            }
             history.push(report);
         }
-        history.sort_by(|a, b| (b.sequence, b.id).cmp(&(a.sequence, a.id)));
+        history.sort_by(|a, b| (b.activity_sequence, b.id).cmp(&(a.activity_sequence, a.id)));
         let total = history.len();
         Ok(ReportLivePage {
             page: ReportPage {
