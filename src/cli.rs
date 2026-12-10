@@ -18,8 +18,7 @@ use std::process::ExitCode;
 use daedamnesis::{
     AnalysisDomain, AnalysisStage, Applicability, ArtifactFormat, CoreFacets,
     DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, ExperienceStateToken,
-    KeywordRetrievalQuery, Platform, RetrievalQuery, Review, ReviewSource, RevisionContext,
-    Toolchain, Workspace,
+    KeywordRetrievalQuery, Platform, RetrievalQuery, Review, ReviewSource, Toolchain, Workspace,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,8 +62,7 @@ struct ContentUpdateInput {
     experience_id: ExperienceId,
     expected_state: ExperienceStateToken,
     content: String,
-    #[serde(default)]
-    revision: Option<RevisionContext>,
+    change: daedamnesis::ContentChange,
 }
 
 #[derive(Deserialize)]
@@ -333,7 +331,7 @@ impl Request {
                         input.experience_id,
                         input.expected_state.clone(),
                         input.content.clone(),
-                        input.revision.clone(),
+                        input.change.clone(),
                     )
                     .map_err(CliError::mutation)?;
                 Ok(json!({"experience": outcome.value.experience,
@@ -430,7 +428,7 @@ fn help() -> Value {
             {"usage": "open", "description": "Open an existing initialized Workspace.", "result": {"status": "ready"}},
             {"usage": "read EXPERIENCE_ID", "description": "Read the current persisted Experience by UUID, including retired Experiences.", "result": {"experience": "complete Experience JSON record", "state_token": "opaque workspace-local current-state precondition"}},
             {"usage": "full-read", "description": "Read the original complete retrieved result using trace_id and experience_id JSON on stdin; current status is separate. See historical_reads for input, output and errors."},
-            {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
+            {"usage": "update-content", "description": "Edit content from JSON on stdin using a current read's token and a required request identifier.", "input": {"request_id": "exact nonblank request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "content": "replacement content", "change": {"meaningful_revision": {"reason": "why the meaningful change is needed", "summary": "what changed", "triggering_feedback": null}}}, "result": {"experience": "original updated Experience", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}},
             {"usage": "lifecycle | history | revision | snapshot | recover-snapshot", "description": "Reasoned lifecycle transitions and bounded history inspection/recovery from JSON on stdin; see lifecycle_history for full input shapes and retry semantics."},
             {"usage": "bundle create|publish|read|delete", "description": "Manage independent immutable Bundle metadata with JSON on stdin; see bundles for input shapes and reference-aware deletion outcomes."},
             {"usage": "help", "description": "Discover commands and serialized values; --help and -h are aliases."}
@@ -439,7 +437,7 @@ fn help() -> Value {
         "historical_reads": historical::help(),
         "lifecycle_history": lifecycle::help(),
         "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires title, content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
-        "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Omit revision or supply null for wording-only edits without new history; meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
+        "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Explicit change is required: textual_correction for wording-only edits without new history, or {meaningful_revision: {reason, summary, triggering_feedback}}. Meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, helpful uses, fewer unhelpful uses, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path; null for help, skill installation and workspace management", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed or no workspace is used", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
         "workspace_selection": "--workspace PATH takes precedence over DAEDAMNESIS_WORKSPACE, then the workspace selected by workspace use NAME. Otherwise use %LOCALAPPDATA%/daedamnesis/workspace on Windows (fallback %USERPROFILE%/AppData/Local), or $XDG_DATA_HOME/daedamnesis/workspace on other platforms (fallback $HOME/.local/share). The registry is workspaces.json beside that default workspace. The selection is shared across projects and persists across processes; init is explicit.",

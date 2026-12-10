@@ -111,7 +111,7 @@ fn selected_history_outlives_bounded_edits_and_roundtrips_with_bundle_protection
             .update_content(
                 experience.id,
                 format!("New method {index}"),
-                Some(RevisionContext {
+                ContentChange::MeaningfulRevision(RevisionContext {
                     reason: "Method changed".into(),
                     summary: "Replace the algorithm".into(),
                     triggering_feedback: None,

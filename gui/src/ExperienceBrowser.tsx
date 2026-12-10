@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { get } from './api';
 import { ExperienceDetails, SystemTime } from './ExperienceDetails';
+import { ExperienceEditor } from './ExperienceEditor';
 import { LifecycleControls } from './LifecycleControls';
 import { experiencesUrl, type CurrentExperience, type ManagementPage } from './experiences';
 
@@ -19,6 +20,8 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
   const [detailError, setDetailError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [listRefresh, setListRefresh] = useState(0);
+  const [editor, setEditor] = useState<{ key: string; current?: CurrentExperience }>();
+  const [saved, setSaved] = useState('');
   const inspector = useRef<HTMLElement>(null);
   useEffect(() => {
     const abort = new AbortController();
@@ -51,6 +54,15 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
   }
   const lastOffset = page ? Math.floor(Math.max(0, page.total - 1) / page.page_size) * page.page_size : 0;
   return <>
+    <div className="registry-actions"><button type="button" disabled={!!editor} onClick={() => { setSaved(''); setEditor({ key: crypto.randomUUID() }); }}>New Experience</button></div>
+    {saved && <p className="ready" aria-live="polite">{saved}</p>}
+    {editor && <ExperienceEditor key={editor.key} workspace={workspace} current={editor.current} onCancel={() => setEditor(undefined)} onSaved={value => {
+      setSelected(value.experience.id);
+      setCurrent(value);
+      setEditor(undefined);
+      setSaved(`Saved ${value.experience.title}`);
+      setListRefresh(value => value + 1);
+    }} />}
     <search>
       <form className="experience-filters" aria-label="Filter Experiences" action={experiencesUrl(workspace)} method="get" onSubmit={apply}>
         <div><label htmlFor="experience-search">Search Experiences</label><input id="experience-search" name="search" type="search" value={filters.search} onChange={event => setFilters({ ...filters, search: event.target.value })} /></div>
@@ -86,7 +98,7 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
           {!selected && <><p className="eyebrow">EXPERIENCE DETAILS</p><h2>Select an Experience</h2><p>Choose a title to read its complete current content and maintenance context.</p></>}
           {selected && !current && !detailError && <p>Opening Experience…</p>}
           {detailError && <p role="alert" className="error">{detailError}</p>}
-          {current && <ExperienceDetails current={current} />}
+          {current && <ExperienceDetails current={current} onEdit={editor ? undefined : () => { setSaved(''); setEditor({ key: crypto.randomUUID(), current }); }} />}
           {current && <LifecycleControls key={current.experience.id} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
         </aside>
       </div>

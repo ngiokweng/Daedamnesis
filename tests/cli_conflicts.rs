@@ -138,7 +138,7 @@ fn declaration_preserves_both_records_and_replays_once_after_later_maintenance()
     success(run(
         local.path(),
         &["update-content"],
-        &json!({"request_id": "later-edit", "experience_id": id,
+        &json!({"change":"textual_correction", "request_id": "later-edit", "experience_id": id,
         "expected_state": left["state_token"], "content": "Inspect imports through a revised method."}),
     ));
     let retry = success(run(local.path(), &["declare-conflict"], &input));
@@ -268,7 +268,7 @@ fn superseded_state_of_either_experience_rejects_the_whole_declaration() {
         let updated = success(run(
             local.path(),
             &["update-content"],
-            &json!({"request_id": "intervening-wording",
+            &json!({"change":"textual_correction", "request_id": "intervening-wording",
             "experience_id": id, "expected_state": changed["state_token"], "content": "Refined conclusion."}),
         ));
         let before = Workspace::open(local.path()).unwrap().export().unwrap();

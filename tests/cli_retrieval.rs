@@ -319,7 +319,7 @@ fn content_edits_recovery_and_import_refresh_search_while_preserving_original_tr
         .update_content(
             id(&admitted),
             "Updated encryption guidance".into(),
-            Some(revision()),
+            daedamnesis::ContentChange::MeaningfulRevision(revision()),
         )
         .unwrap();
     assert_eq!(

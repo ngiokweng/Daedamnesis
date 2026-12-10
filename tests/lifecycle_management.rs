@@ -147,7 +147,7 @@ fn current_lifecycle_reason_survives_bounded_maintenance_history_pruning() {
             .update_content(
                 original.id,
                 format!("Refined import method {index}"),
-                Some(revision("Clarify retained historical method")),
+                ContentChange::MeaningfulRevision(revision("Clarify retained historical method")),
             )
             .unwrap();
     }

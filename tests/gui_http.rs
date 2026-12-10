@@ -131,6 +131,34 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
         serde_json::to_value(&admitted).unwrap()
     );
     assert!(detail["result"]["state_token"].is_string());
+    let created = mutate(
+        address,
+        "POST",
+        "/api/workspaces/main/experiences",
+        serde_json::json!({
+            "request_id":"http-admission", "title":"HTTP editor", "content":"# Method\nInspect imports.",
+            "applicability":{"facets":{},"conditions":[]},"tags":["http"],"bundle_references":[],"review":"human"
+        }),
+    );
+    assert_eq!(created["workspace"], context["workspace"]);
+    let record = &created["result"]["value"];
+    let edited = mutate(
+        address,
+        "POST",
+        &format!(
+            "/api/workspaces/main/experiences/{}/edit",
+            record["experience"]["id"].as_str().unwrap()
+        ),
+        serde_json::json!({
+            "request_id":"http-edit", "expected_state":record["state_token"],
+            "edit":{"title":"HTTP editor saved", "content":"# Method\nInspect the imports.",
+            "applicability":{"facets":{},"conditions":[]},"tags":["http"],"change":"textual_correction"}
+        }),
+    );
+    assert_eq!(
+        edited["result"]["value"]["experience"]["title"],
+        "HTTP editor saved"
+    );
     let lifecycle_path = format!("/api/workspaces/main/experiences/{}/lifecycle", admitted.id);
     let retirement = serde_json::json!({
         "request_id": "http-remove", "expected_state": detail["result"]["state_token"],

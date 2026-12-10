@@ -372,7 +372,7 @@ fn full_graph_validation_rejects_dangling_history_evidence_and_split_references(
         .update_content(
             experience.id,
             "Read both dynamic and static tables".into(),
-            Some(context(Some(report.id))),
+            daedamnesis::ContentChange::MeaningfulRevision(context(Some(report.id))),
         )
         .unwrap();
     let split = source

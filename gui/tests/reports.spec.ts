@@ -9,7 +9,7 @@ test('Agent Reports reads paginated exact CLI evidence and keeps reading positio
     host.cliInput(['--workspace', path, 'report', 'start'], { request_id: `application/${index}`, selection: { source: 'current', experience_id: experience.id, content_id: selection.content_id, statistics_group: selection.statistics_group }, reason: `Use preserved method ${index}`, agent: index % 2 ? 'agent-two' : 'agent-one', task: 'runtime', session: 'session-a' });
   }
   const current = host.cli('--workspace', path, 'read', experience.id).result;
-  host.cliInput(['--workspace', path, 'update-content'], { request_id: 'later-edit', experience_id: experience.id, expected_state: current.state_token, content: 'A newer method that was never selected.', revision: null });
+  host.cliInput(['--workspace', path, 'update-content'], { request_id: 'later-edit', experience_id: experience.id, expected_state: current.state_token, content: 'A newer method that was never selected.', change: { meaningful_revision: { reason: 'Replace the applied method', summary: 'A new method follows the retained selection', triggering_feedback: null } } });
   await page.goto(`${host.url}workspace?workspace=alpha`);
   await page.getByRole('link', { name: 'Agent Reports', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Agent Reports', exact: true })).toBeVisible();

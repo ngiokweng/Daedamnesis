@@ -32,7 +32,7 @@ for (const theme of ['Ink', 'Graphite']) {
     await page.getByLabel('Lifecycle', { exact: true }).selectOption('retired');
     await page.getByRole('button', { name: 'Apply filters' }).click();
     await page.getByRole('button', { name: 'Import maintenance', exact: true }).click();
-    await expect(page.getByText('Follow import callers.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Follow import callers.', { exact: true }).filter({ visible: true })).toBeVisible();
     await page.getByText('Maintenance reasons (3)', { exact: true }).click();
     await expect(page.getByText('Prefer relocation analysis', { exact: true })).toBeVisible();
     const current = host.cli(...args, 'read', original.id).result;
