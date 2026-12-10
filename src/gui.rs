@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::{RegistryError, WorkspaceRegistry};
 
 mod editing;
+mod lifecycle;
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 
@@ -35,6 +36,10 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
         .route(
             "/api/workspaces/{name}/experiences/{id}",
             get(experience_detail),
+        )
+        .route(
+            "/api/workspaces/{name}/experiences/{id}/lifecycle",
+            post(lifecycle::transition),
         )
         .fallback(get(asset))
         .with_state(Arc::new(registry))

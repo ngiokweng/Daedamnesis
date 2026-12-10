@@ -30,6 +30,12 @@ fn get(address: &str, path: &str, host: &str) -> String {
 }
 
 fn mutate(address: &str, method: &str, path: &str, body: Value) -> Value {
+    let response = mutation_response(address, method, path, body);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+fn mutation_response(address: &str, method: &str, path: &str, body: Value) -> String {
     let body = serde_json::to_string(&body).unwrap();
     let mut stream = TcpStream::connect(address).unwrap();
     stream
@@ -38,8 +44,7 @@ fn mutate(address: &str, method: &str, path: &str, body: Value) -> Value {
     write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    response
 }
 
 #[test]
@@ -153,6 +158,41 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
     assert_eq!(
         edited["result"]["value"]["experience"]["title"],
         "HTTP editor saved"
+    );
+    let lifecycle_path = format!("/api/workspaces/main/experiences/{}/lifecycle", admitted.id);
+    let retirement = serde_json::json!({
+        "request_id": "http-remove", "expected_state": detail["result"]["state_token"],
+        "target": "retired", "reason": "Superseded; retain analysis evidence"
+    });
+    let retired = mutate(address, "POST", &lifecycle_path, retirement.clone());
+    assert_eq!(retired["workspace"], context["workspace"]);
+    assert_eq!(
+        retired["result"]["value"]["experience"]["lifecycle"],
+        "retired"
+    );
+    assert_eq!(
+        retired["result"]["value"]["experience"]["lifecycle_reason"],
+        retirement["reason"]
+    );
+    let replay = mutate(address, "POST", &lifecycle_path, retirement.clone());
+    assert_eq!(replay["result"]["replayed"], true);
+    assert_eq!(replay["result"]["value"], retired["result"]["value"]);
+    let mut stale = retirement.clone();
+    stale["request_id"] = serde_json::json!("http-stale");
+    stale["target"] = serde_json::json!("active");
+    let response = mutation_response(address, "POST", &lifecycle_path, stale);
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(response.contains("stale_state"));
+    let mut invalid = retirement;
+    invalid["request_id"] = serde_json::json!("http-blank-reason");
+    invalid["expected_state"] = retired["result"]["value"]["state_token"].clone();
+    invalid["target"] = serde_json::json!("active");
+    invalid["reason"] = serde_json::json!("   ");
+    let response = mutation_response(address, "POST", &lifecycle_path, invalid);
+    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    assert_eq!(
+        workspace.read(admitted.id).unwrap().unwrap().lifecycle,
+        daedamnesis::LifecycleState::Retired
     );
     let response = get(
         address,

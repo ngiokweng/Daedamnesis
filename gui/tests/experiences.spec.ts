@@ -18,7 +18,7 @@ test('complete Experience browsing keeps workspace, query, selection and reading
   await expect(detail.getByRole('definition').filter({ hasText: 'Superseded by relocation analysis' })).toBeVisible();
   await expect(detail.getByText('Detailed import method 102.', { exact: true })).toBeVisible();
   await page.getByLabel('Search Experiences').fill('Import 102');
-  await page.getByLabel('Lifecycle').selectOption('retired');
+  await page.getByLabel('Lifecycle', { exact: true }).selectOption('retired');
   await page.getByLabel('Sort by').selectOption('updated_at:desc');
   await page.getByRole('button', { name: 'Apply filters' }).click();
   await expect(page.getByRole('status')).toContainText('1 Experience');
@@ -28,7 +28,7 @@ test('complete Experience browsing keeps workspace, query, selection and reading
   for (const name of [/Graphite/, /Ink/]) {
     await page.getByRole('button', { name }).click();
     await expect(page.getByLabel('Search Experiences')).toHaveValue('Import 102');
-    await expect(page.getByLabel('Lifecycle')).toHaveValue('retired');
+    await expect(page.getByLabel('Lifecycle', { exact: true })).toHaveValue('retired');
     await expect(page.getByRole('button', { name: 'Import 102', exact: true })).toHaveAttribute('aria-pressed', 'true');
     expect(await detail.evaluate(element => element.scrollTop)).toBe(position);
   }
