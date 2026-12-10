@@ -10,10 +10,12 @@ mod bundle;
 mod conflict;
 mod experience;
 mod feedback;
+pub mod gui;
 mod historical;
 mod identity;
 mod interchange;
 mod maintenance;
+pub mod registry;
 mod replay;
 mod retrieval;
 mod state;
@@ -26,6 +28,9 @@ pub use feedback::*;
 pub use historical::*;
 pub use identity::*;
 pub use maintenance::*;
+pub use registry::{
+    RegisteredWorkspace, RegistryError, RegistryListing, WorkspaceContext, WorkspaceRegistry,
+};
 pub use replay::{IdentifiedOutcome, RequestConflict};
 pub use retrieval::*;
 pub use state::*;

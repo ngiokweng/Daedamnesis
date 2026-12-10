@@ -34,6 +34,7 @@ struct Request {
 enum Operation {
     Help,
     JsonHelp,
+    Gui { port: u16, open_browser: bool },
     InstallSkills(skills::Install),
     Workspace(workspaces::Command),
     Export,
@@ -154,6 +155,36 @@ impl Request {
             (Some("skill"), _) => {
                 Operation::InstallSkills(skills::Install::parse(&positional[1..])?)
             }
+            (Some("gui"), _) => {
+                let mut port = 0;
+                let mut open_browser = true;
+                let mut args = positional[1..].iter();
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--no-open") => open_browser = false,
+                        Some("--port") => {
+                            port = args
+                                .next()
+                                .and_then(|x| x.to_str())
+                                .and_then(|x| x.parse().ok())
+                                .ok_or_else(|| {
+                                    CliError::invalid("gui --port requires a port in 0..65535")
+                                })?
+                        }
+                        _ => {
+                            return Err(CliError::invalid(
+                                "expected gui [--no-open] [--port PORT]",
+                            ));
+                        }
+                    }
+                }
+                if path.is_some() {
+                    return Err(CliError::invalid(
+                        "gui uses the workspace chooser and does not accept --workspace",
+                    ));
+                }
+                Operation::Gui { port, open_browser }
+            }
             (Some("workspace"), _) => {
                 Operation::Workspace(workspaces::Command::parse(&positional[1..])?)
             }
@@ -224,6 +255,7 @@ impl Request {
                 | Operation::JsonHelp
                 | Operation::InstallSkills(_)
                 | Operation::Workspace(_)
+                | Operation::Gui { .. }
         ) {
             if matches!(operation, Operation::Workspace(_)) && path.is_some() {
                 return Err(CliError::invalid(
@@ -277,7 +309,8 @@ impl Request {
             Operation::Help
             | Operation::JsonHelp
             | Operation::InstallSkills(_)
-            | Operation::Workspace(_) => unreachable!(),
+            | Operation::Workspace(_)
+            | Operation::Gui { .. } => unreachable!(),
             Operation::Export => unreachable!("export uses the archive output stream"),
             Operation::Import(input) => input.execute(&workspace),
             Operation::Bundle(operation) => operation.execute(&workspace),
@@ -384,6 +417,7 @@ fn help() -> Value {
     let mut help = json!({
         "usage": "ddm [--workspace PATH] COMMAND",
         "commands": [
+            {"usage": "gui [--no-open] [--port PORT]", "description": "Start the local browser GUI. Choose a registered workspace in each window independently; CLI saved selection is unchanged. Port defaults to an available loopback port. --no-open prints the URL without opening a browser."},
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
             {"usage": "admit", "description": "Admit externally reviewed knowledge from JSON on stdin; return the persisted Experience and stable UUID. Optional request_id makes retries safe.", "input": {"request_id": "optional exact nonblank request string", "content": "method or conclusion", "applicability": {"facets": {}, "conditions": []}, "tags": ["build-provenance"], "review": "human"}, "result": {"experience": "complete original admitted Experience JSON record", "replayed": "true for an identical committed retry; false for a new admission"}},
             {"usage": "retrieve", "description": "Retrieve bounded ranked summaries from a JSON query on stdin. Empty matches succeed. Full original results persist in trace_id.", "input": {"keywords": ["imports", "dll"], "facets": {}, "tags": [], "context": [], "max_results": DEFAULT_RETRIEVAL_RESULTS}, "result": {"results": "summaries with experience_id, excerpt, applicability, lifecycle, factors and bounded conflicts", "trace_id": "immutable Retrieval Trace UUID"}},
@@ -478,6 +512,7 @@ Agent skills (no workspace or stdin required):
 Options:
   --workspace PATH             Override environment and saved workspace selection
   help --json                  Print the complete machine-readable command schema
+  gui [--no-open] [--port N]   Open the local browser GUI
   help, --help, -h             Show this help
 
 Workspace selection: --workspace > DAEDAMNESIS_WORKSPACE > saved selection > default.
@@ -509,25 +544,16 @@ fn default_workspace() -> Result<PathBuf, CliError> {
 }
 
 fn user_data_directory() -> Result<PathBuf, CliError> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
-        });
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
-        });
-    let base = base.filter(|path| path.is_absolute()).ok_or_else(|| {
-        CliError::invalid("cannot resolve per-user data directory; select --workspace PATH")
-    })?;
-    Ok(base.join("daedamnesis"))
+    daedamnesis::registry::user_data_directory().map_err(CliError::from)
+}
+impl From<daedamnesis::RegistryError> for CliError {
+    fn from(error: daedamnesis::RegistryError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            exit: error.exit,
+        }
+    }
 }
 
 /// Executes one noninteractive request; export reserves stdout for archive bytes.
@@ -546,6 +572,18 @@ pub(crate) fn run() -> ExitCode {
     let request = Request::parse(arguments);
     if let Ok(request) = &request {
         match &request.operation {
+            Operation::Gui { port, open_browser } => {
+                return match daedamnesis::gui::run(*port, *open_browser) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        println!(
+                            "{}",
+                            json!({"ok": false, "workspace": null, "error": {"code": "gui_error", "message": error.to_string()}})
+                        );
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             Operation::Help => {
                 let mut stdout = io::stdout().lock();
                 if writeln!(stdout, "{}", human_help()).is_err() {

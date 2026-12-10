@@ -1,11 +1,5 @@
 //! Persistent per-user workspace registration and selection, independent of project directories.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
-
-use serde::{Deserialize, Serialize};
-
 use super::*;
 
 /// A registry operation that does not depend on the active knowledge workspace.
@@ -15,13 +9,6 @@ pub(super) enum Command {
     Use(String),
     List,
     Current,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Registry {
-    current: Option<String>,
-    workspaces: BTreeMap<String, PathBuf>,
 }
 
 impl Command {
@@ -45,56 +32,16 @@ impl Command {
         }
     }
 
-    /// Reads or atomically updates the registry; removal never touches knowledge files.
+    /// Delegates registry behavior to the same service used by the HTTP adapter.
     pub(super) fn execute(&self) -> Result<Value, CliError> {
-        let directory = user_data_directory()?;
-        let path = directory.join("workspaces.json");
-        let mutation = !matches!(self, Self::List | Self::Current);
-        // Hold a stable lock file through read-modify-publish so concurrent commands
-        // cannot overwrite registrations made since their initial read.
-        let _lock = if mutation {
-            fs::create_dir_all(&directory).map_err(persistence)?;
-            let lock = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join(".workspaces.lock"))
-                .map_err(persistence)?;
-            lock.lock().map_err(persistence)?;
-            Some(lock)
-        } else {
-            None
-        };
-        let mut registry = Registry::read(&path)?;
-        match self {
-            Self::Add { name, path } => {
-                if registry.workspaces.contains_key(name) {
-                    return Err(CliError {
-                        code: "already_exists",
-                        exit: 7,
-                        message: format!("workspace {name:?} is already registered"),
-                    });
-                }
-                let path = checked_workspace(path)?;
-                registry.workspaces.insert(name.clone(), path);
-                if registry.current.is_none() {
-                    registry.current = Some(name.clone());
-                }
-            }
-            Self::Remove(name) => {
-                registry.require(name)?;
-                registry.workspaces.remove(name);
-                if registry.current.as_ref() == Some(name) {
-                    registry.current = None;
-                }
-            }
-            Self::Use(name) => {
-                checked_workspace(registry.require(name)?)?;
-                registry.current = Some(name.clone());
-            }
-            Self::List => {}
+        let registry = daedamnesis::WorkspaceRegistry::for_user().map_err(CliError::from)?;
+        let result = match self {
+            Self::Add { name, path } => registry.add(name, path),
+            Self::Remove(name) => registry.remove(name),
+            Self::Use(name) => registry.select(name),
+            Self::List => registry.list(),
             Self::Current => {
+                let listing = registry.list().map_err(CliError::from)?;
                 let (path, source) = match std::env::var_os("DAEDAMNESIS_WORKSPACE") {
                     Some(path) if path.is_empty() => {
                         return Err(CliError::invalid(
@@ -102,117 +49,35 @@ impl Command {
                         ));
                     }
                     Some(path) => (PathBuf::from(path), "environment"),
-                    None => match &registry.current {
-                        Some(name) => (registry.require(name)?.clone(), "selected"),
-                        None => (directory.join("workspace"), "default"),
+                    None => match listing.workspaces.iter().find(|workspace| workspace.current) {
+                        Some(workspace) => (workspace.path.clone(), "selected"),
+                        None => (user_data_directory()?.join("workspace"), "default"),
                     },
                 };
                 let path = if path.is_absolute() {
                     path
                 } else {
-                    std::env::current_dir().map_err(persistence)?.join(path)
+                    std::env::current_dir().map_err(CliError::mutation)?.join(path)
                 };
-                return Ok(json!({
-                    "current": registry.current,
-                    "path": path.canonicalize().unwrap_or(path),
-                    "source": source,
-                }));
+                return Ok(json!({"current": listing.current, "path": path.canonicalize().unwrap_or(path), "source": source}));
             }
-        }
-        if mutation {
-            let mut pending = tempfile::NamedTempFile::new_in(&directory).map_err(persistence)?;
-            serde_json::to_writer(pending.as_file_mut(), &registry)
-                .map_err(|error| persistence(error.into()))?;
-            pending.as_file().sync_all().map_err(persistence)?;
-            let published = pending
-                .persist(&path)
-                .map_err(|error| persistence(error.error))?;
-            published.sync_all().map_err(persistence)?;
-            #[cfg(unix)]
-            fs::File::open(&directory)
-                .and_then(|file| file.sync_all())
-                .map_err(persistence)?;
-        }
-        Ok(json!({
-            "current": registry.current,
-            "workspaces": registry.workspaces.iter().map(|(name, path)| json!({
-                "name": name, "path": path, "current": registry.current.as_ref() == Some(name),
-            })).collect::<Vec<_>>(),
-        }))
+        }.map_err(CliError::from)?;
+        Ok(serde_json::to_value(result).expect("registry listing is serializable"))
     }
 }
-
-impl Registry {
-    fn read(path: &Path) -> Result<Self, CliError> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(persistence(error)),
-        };
-        let registry: Self = serde_json::from_slice(&bytes)
-            .map_err(|error| persistence(io::Error::new(io::ErrorKind::InvalidData, error)))?;
-        if registry.workspaces.iter().any(|(key, path)| {
-            name(OsString::from(key).as_os_str()).is_err() || !path.is_absolute()
-        }) || registry
-            .current
-            .as_ref()
-            .is_some_and(|name| !registry.workspaces.contains_key(name))
-        {
-            return Err(persistence(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "workspace registry requires valid names, absolute paths and a registered current name",
-            )));
-        }
-        Ok(registry)
-    }
-
-    fn require(&self, name: &str) -> Result<&PathBuf, CliError> {
-        self.workspaces.get(name).ok_or_else(|| CliError {
-            code: "not_found",
-            exit: 3,
-            message: format!("workspace {name:?} is not registered; use workspace list"),
-        })
-    }
-}
-
 fn name(value: &std::ffi::OsStr) -> Result<String, CliError> {
-    value.to_str().filter(|name| {
-        !name.is_empty() && !name.starts_with('-')
-            && !name.chars().any(|character| character.is_whitespace() || character.is_control())
-    }).map(str::to_owned).ok_or_else(|| CliError::invalid(
-        "workspace NAME must be nonempty UTF-8 without whitespace or control characters, and cannot start with '-'",
-    ))
+    daedamnesis::registry::validate_name(
+        value
+            .to_str()
+            .ok_or_else(|| CliError::invalid("workspace NAME must be UTF-8"))?,
+    )
+    .map_err(CliError::from)
 }
-
-fn checked_workspace(path: &Path) -> Result<PathBuf, CliError> {
-    Workspace::open(path)
-        .and_then(|_| path.canonicalize())
-        .map_err(|error| CliError {
-            code: "invalid_workspace",
-            exit: 4,
-            message: format!(
-                "{}: {error}; initialize it with ddm --workspace PATH init",
-                path.display()
-            ),
-        })
-}
-
-fn persistence(error: io::Error) -> CliError {
-    CliError {
-        code: "persistence_error",
-        exit: 1,
-        message: format!("workspace registry: {error}"),
-    }
-}
-
-/// Returns the saved workspace path, leaving explicit and environment overrides to the caller.
+/// Reads the CLI saved path independently of override precedence.
 pub(super) fn selected() -> Result<Option<PathBuf>, CliError> {
-    let registry = Registry::read(&user_data_directory()?.join("workspaces.json"))?;
-    registry
-        .current
-        .as_ref()
-        .map(|name| registry.require(name).cloned())
-        .transpose()
+    daedamnesis::WorkspaceRegistry::for_user()
+        .and_then(|registry| registry.selected())
+        .map_err(CliError::from)
 }
 
 /// Adds workspace arguments, results and selection semantics to machine-readable help.
