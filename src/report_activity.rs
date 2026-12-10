@@ -190,6 +190,8 @@ impl Workspace {
         let reports = session.stored_reports()?;
         let index = session.observe_report_activity(&reports)?;
         let activity_cursor = index.cursor;
+        // Imported events retain portable source sequences; the local observation cursor records
+        // when this workspace first saw each event, so newly imported older events still count.
         let cursor = view_cursor.unwrap_or(activity_cursor);
         if cursor > activity_cursor {
             return Err(io::Error::new(
@@ -211,6 +213,7 @@ impl Workspace {
         let mut history = Vec::new();
         for mut report in reports.into_iter().filter(matches_identity) {
             for event in &report.activity {
+                // A departure from the selected status changes that view too (e.g. Pending -> Success).
                 if index.observations[&event_key(&report, event)] > cursor
                     && query.status.is_none_or(|status| {
                         event.status == status || event.previous_status == Some(status)
@@ -228,6 +231,8 @@ impl Workspace {
                     latest = Some(candidate);
                 }
             }
+            // Freeze at the last locally observed event, then reconstruct declarations using its
+            // portable sequence. Later completions/corrections must not leak into the reader's view.
             let Some(event) = report
                 .activity
                 .iter()
