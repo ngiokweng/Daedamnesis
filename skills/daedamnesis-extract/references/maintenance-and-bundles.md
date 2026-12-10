@@ -12,21 +12,21 @@ Read the current Experience and take its `state_token`. `update-content` replace
   "experience_id": "EXPERIENCE_UUID",
   "expected_state": "STATE_TOKEN_FROM_CURRENT_READ",
   "content": "## Problem or observation\nTrace a PE import call.\n\n## Conclusion or method\nFollow import references, then inspect each wrapper's arguments before interpreting the caller.\n\n## Limitations\nRequires an analyzable import table; dynamically resolved APIs need separate analysis.",
-  "revision": {
+  "change": {"meaningful_revision": {
     "reason": "Argument inspection complements the existing method within unchanged Applicability.",
     "summary": "Clarify how wrappers affect interpretation.",
     "triggering_feedback": null
-  }
+  }}
 }
 ```
 
-Meaningful changes require nonblank revision `reason` and `summary`, each at most 1024 bytes. Omit revision only for wording edits. Ordinary content or lifecycle maintenance may use null `triggering_feedback`; a supplied report must belong to this Experience and have a qualifying confirmed or reclassified diagnosis. Extraction comparison is not usage Feedback.
+Meaningful changes require nonblank `reason` and `summary`, each at most 1024 bytes. For wording-only edits, explicitly use `"change":"textual_correction"`; `change` is required. Ordinary content or lifecycle maintenance may use null `triggering_feedback`; a supplied Feedback must belong to this Experience and have a qualifying confirmed or reclassified diagnosis. Extraction comparison is not usage Feedback.
 
-There is no general command to replace content, Applicability, and tags together. Report unsupported changes or choose another supported outcome that preserves applicability. Inspect `history`, then a retained `snapshot`, before considering `recover-snapshot`; history is bounded, not a permanent record of every edit.
+CLI `update-content` changes only the body. The GUI/shared-core general editor also supports title, Applicability, and tags. Classify body or free-text-condition changes explicitly and follow [Content meaning and statistics groups](extraction-standard.md#content-meaning-and-statistics-groups) for meaningful revisions, forced facet/pin resets, and cosmetic edits. Inspect `history`, then a retained `snapshot`, before considering `recover-snapshot`; ordinary history is bounded while report evidence remains retained.
 
 ## Distinguish maintenance operations
 
-- **Independent knowledge:** use reviewed `admit`, even when related to an existing Experience.
+- **Independent knowledge:** use reviewed `admit` with a mandatory title, even when related to an existing Experience. Preserve actual human or explicitly trusted named automation review.
 - **Narrowing:** `narrow-applicability` requires strict narrowing and actual, confirmed or reclassified `applicability_mismatch` Feedback belonging to the source Experience. Comparison alone does not meet this requirement.
 - **Diagnosed splitting:** `split-experience` requires the source's current token, qualifying diagnosed applicability/content Feedback, a distinct-knowledge rationale, and actual review of the new knowledge. It preserves the source and does not inherit its pins.
 - **Disagreement:** read both current Experiences and use `declare-conflict`. It records disagreement without choosing a winner or changing either lifecycle.
@@ -77,7 +77,7 @@ Use the actual `result.bundle.reference` in `set-bundle-pins`:
 }
 ```
 
-`references` replaces all pins. Preserve other applicable references; `[]` removes all. Unknown versions cause no partial replacement. Exact published versions are immutable, and successful metadata publication proves neither package storage nor execution.
+`references` replaces all pins. Preserve other applicable references; `[]` removes all. Changed exact pins start a fresh statistics group; the same canonical set preserves it. Unknown versions cause no partial replacement. Exact published versions are immutable, and successful metadata publication proves neither package storage nor execution.
 
 ## Supersede safely
 

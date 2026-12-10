@@ -33,6 +33,8 @@ Consider useful failures, exclusions, and stopping conditions as well as success
 3. Assess admission readiness under [Knowledge boundary](references/extraction-standard.md#knowledge-boundary).
 4. Execute the selected outcome through [Admission and maintenance requests](references/extraction-standard.md#admission-and-maintenance-requests), including its Bundle and comparison-maintenance branches when applicable.
 
+Every draft/admission needs a title and actual originating-analysis review before admission, including review performed by explicitly trusted named automation. For body or free-text-condition maintenance, make the explicit change declaration required by the standard. If comparison leads to actual application, use `daedamnesis-use` for confirmed registration and completion of the same Agent Report.
+
 Honor the requested deliverable: a draft-only request ends before knowledge mutation. When the standard leaves a draft pending or execution cannot complete, deliver the prepared work and identify the unmet prerequisite or failed step.
 
 ## Deliver
