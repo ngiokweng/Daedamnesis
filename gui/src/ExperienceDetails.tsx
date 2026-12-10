@@ -1,4 +1,5 @@
 import type { CurrentExperience } from './experiences';
+import { MarkdownPreview } from './MarkdownPreview';
 
 /** Shows persisted system time in local display form with an unambiguous machine-readable value. */
 export function SystemTime({ value }: { value: number }) {
@@ -7,12 +8,13 @@ export function SystemTime({ value }: { value: number }) {
 }
 
 /** Reads the complete current Experience without substituting application metrics or historical content. */
-export function ExperienceDetails({ current }: { current: CurrentExperience }) {
+export function ExperienceDetails({ current, onEdit }: { current: CurrentExperience; onEdit?: () => void }) {
   const experience = current.experience;
   const facets = Object.entries(experience.applicability.facets).filter(([, value]) => value !== null);
   return <>
     <p className="eyebrow">EXPERIENCE DETAILS</p>
     <h2>{experience.title}</h2>
+    {onEdit && <button type="button" onClick={onEdit}>Edit Experience</button>}
     <p><span className="badge">{experience.lifecycle}</span></p>
     <dl className="experience-metadata">
       <dt>Identity</dt><dd><code>{experience.id}</code></dd>
@@ -21,7 +23,8 @@ export function ExperienceDetails({ current }: { current: CurrentExperience }) {
       <dt>Lifecycle reason</dt><dd>{experience.lifecycle_reason ?? 'Active at admission'}</dd>
       <dt>Originating analysis review</dt><dd>{experience.review_source === 'human' ? 'Human' : `Trusted automation: ${experience.review_source.trusted_automation.pipeline}`}</dd>
     </dl>
-    <h3>Content</h3><pre className="experience-content">{experience.content}</pre>
+    <h3>Content</h3><MarkdownPreview content={experience.content} />
+    <details><summary>Markdown source</summary><pre className="experience-content">{experience.content}</pre></details>
     <h3>Applicability</h3>
     {facets.length ? <dl>{facets.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value?.replaceAll('_', ' ')}</dd></div>)}</dl> : <p>No structured facet restrictions.</p>}
     {experience.applicability.conditions.length ? <ul>{experience.applicability.conditions.map((condition, index) => <li key={index}>{condition}</li>)}</ul> : <p>No additional conditions.</p>}

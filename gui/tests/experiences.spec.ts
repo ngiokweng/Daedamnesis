@@ -16,7 +16,7 @@ test('complete Experience browsing keeps workspace, query, selection and reading
   await page.getByRole('button', { name: 'Import 102', exact: true }).click();
   const detail = page.getByRole('complementary', { name: 'Experience details' });
   await expect(detail.getByRole('definition').filter({ hasText: 'Superseded by relocation analysis' })).toBeVisible();
-  await expect(detail.getByText('Detailed import method 102.', { exact: false })).toBeVisible();
+  await expect(detail.getByText('Detailed import method 102.', { exact: true })).toBeVisible();
   await page.getByLabel('Search Experiences').fill('Import 102');
   await page.getByLabel('Lifecycle').selectOption('retired');
   await page.getByLabel('Sort by').selectOption('updated_at:desc');
