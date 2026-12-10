@@ -152,3 +152,33 @@ pub fn full_graph(source: &Workspace) -> FullGraph {
         trace,
     }
 }
+
+/// Returns a pending declaration for experience_id's current selection in workspace,
+/// using request_id as its retryable start identity.
+pub fn pending_report(
+    workspace: &Workspace,
+    experience_id: ExperienceId,
+    request_id: &str,
+) -> AgentReport {
+    let selection = workspace
+        .read_application_selection(experience_id)
+        .unwrap()
+        .unwrap();
+    workspace
+        .start_report(
+            request_id,
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id,
+                    content_id: selection.content_id,
+                    statistics_group: selection.statistics_group,
+                },
+                reason: "Apply retained evidence".into(),
+                agent: "archive-agent".into(),
+                task: "imports".into(),
+                session: "one".into(),
+            },
+        )
+        .unwrap()
+        .value
+}

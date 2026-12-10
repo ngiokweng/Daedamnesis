@@ -908,3 +908,132 @@ fn imports_share_equal_application_evidence_and_keep_distinct_bundle_context() {
         2
     );
 }
+
+#[test]
+fn import_reports_require_snapshots_in_the_combined_graph_without_partial_publication() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Read retained report evidence"), Review::Human)
+        .unwrap();
+    let report = fixture::pending_report(&source, experience.id, "source-report");
+    let complete = source.export().unwrap();
+    let mut missing: serde_json::Value = serde_json::from_slice(&complete).unwrap();
+    missing["application_snapshots"] = serde_json::json!([]);
+    let missing = serde_json::to_vec(&missing).unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let before = target.export().unwrap();
+    let error = target.import_identified("restore", &missing).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("report references missing Application Snapshot")
+    );
+    assert_eq!(
+        Workspace::open(target_dir.path())
+            .unwrap()
+            .export()
+            .unwrap(),
+        before
+    );
+    assert!(
+        !target
+            .import_identified("restore", &complete)
+            .unwrap()
+            .replayed
+    );
+    assert!(
+        target
+            .import_identified("restore", &complete)
+            .unwrap()
+            .replayed
+    );
+    // Partial archives may refer to evidence already in the destination, as other graph records do.
+    target.import(&missing).unwrap();
+    assert_eq!(
+        target.read_report(report.id).unwrap().unwrap().report,
+        report
+    );
+    assert_eq!(target.export().unwrap(), complete);
+}
+
+#[test]
+fn import_rejects_colliding_raw_snapshot_ids_even_when_the_first_evidence_deduplicates() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let experience = target
+        .admit(draft("First retained method"), Review::Human)
+        .unwrap();
+    let base = target.export().unwrap();
+    let local = fixture::pending_report(&target, experience.id, "local");
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    source.import(&base).unwrap();
+    let equal = fixture::pending_report(&source, experience.id, "equal");
+    assert_ne!(equal.snapshot_id, local.snapshot_id);
+    let other = source
+        .admit(draft("Second distinct method"), Review::Human)
+        .unwrap();
+    let distinct = fixture::pending_report(&source, other.id, "distinct");
+    let mut archive: serde_json::Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    let equal_snapshot =
+        serde_json::to_value(source.read_report(equal.id).unwrap().unwrap().snapshot).unwrap();
+    let distinct_snapshot =
+        serde_json::to_value(source.read_report(distinct.id).unwrap().unwrap().snapshot).unwrap();
+    let mut collision = distinct_snapshot.clone();
+    collision["id"] = serde_json::json!(equal.snapshot_id);
+    let mut declaration = serde_json::to_value(&distinct).unwrap();
+    declaration["snapshot_id"] = serde_json::json!(equal.snapshot_id);
+    // Keep only the second report: remapping away the first snapshot must not hide its raw identity.
+    archive["agent_reports"] = serde_json::json!([declaration]);
+    archive["application_snapshots"] = serde_json::json!([equal_snapshot, collision]);
+    let before = target.export().unwrap();
+    let error = target
+        .import_identified("restore", &serde_json::to_vec(&archive).unwrap())
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("same identity has different content")
+    );
+    assert_eq!(
+        Workspace::open(target_dir.path())
+            .unwrap()
+            .export()
+            .unwrap(),
+        before
+    );
+    assert_eq!(target.read_report(local.id).unwrap().unwrap().report, local);
+
+    // Equal duplicate UUID records remain idempotent; only conflicting evidence is rejected.
+    archive["agent_reports"] = serde_json::json!([distinct]);
+    archive["application_snapshots"] =
+        serde_json::json!([equal_snapshot, distinct_snapshot, distinct_snapshot]);
+    let valid = serde_json::to_vec(&archive).unwrap();
+    assert!(
+        !target
+            .import_identified("restore", &valid)
+            .unwrap()
+            .replayed
+    );
+    assert!(
+        target
+            .import_identified("restore", &valid)
+            .unwrap()
+            .replayed
+    );
+    target.import(&valid).unwrap();
+    assert_eq!(
+        target.read_report(distinct.id).unwrap().unwrap().report,
+        distinct
+    );
+    assert_eq!(target.read_report(local.id).unwrap().unwrap().report, local);
+    let exported: serde_json::Value = serde_json::from_slice(&target.export().unwrap()).unwrap();
+    assert_eq!(
+        exported["application_snapshots"].as_array().unwrap().len(),
+        2
+    );
+}
