@@ -148,7 +148,7 @@ fn diagnosed_narrowing_preserves_history_evidence_and_replays_after_source_chang
         local.path(),
         &["update-content"],
         json!({"request_id": "later/1", "experience_id": id,
-        "expected_state": narrowed["state_token"], "content": "Inspect the named imports through the symbol table."}),
+        "expected_state": narrowed["state_token"], "change":"textual_correction", "content": "Inspect the named imports through the symbol table."}),
     ));
     let retry = success(run(local.path(), &["narrow-applicability"], input.clone()));
     assert_eq!(retry["experience"], narrowed["experience"]);
@@ -267,7 +267,7 @@ fn reviewed_distinct_split_has_source_provenance_and_concurrent_retries_create_o
         local.path(),
         &["update-content"],
         json!({"request_id": "source/later", "experience_id": id,
-        "expected_state": before["state_token"], "content": "Inspect named imports in the symbol table."}),
+        "expected_state": before["state_token"], "change":"textual_correction", "content": "Inspect named imports in the symbol table."}),
     ));
     let later_feedback = success(run(
         local.path(),

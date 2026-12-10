@@ -15,11 +15,14 @@ use serde_json::json;
 
 use crate::{RegistryError, WorkspaceRegistry};
 
+mod editing;
+
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 
 /// Builds the HTTP adapter with an explicit registry; all knowledge operations use the core.
 pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
+        .merge(editing::routes())
         .route("/api/workspaces", get(list_workspaces))
         .route("/api/workspaces/initialize", post(initialize_workspace))
         .route("/api/workspaces/register", post(register_workspace))

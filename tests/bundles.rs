@@ -118,7 +118,7 @@ fn deletion_reports_shared_references_and_only_removes_an_unreferenced_version()
                 .update_content(
                     id,
                     format!("Updated import guidance {revision}"),
-                    Some(daedamnesis::RevisionContext {
+                    daedamnesis::ContentChange::MeaningfulRevision(daedamnesis::RevisionContext {
                         reason: "Corrected import inspection workflow".into(),
                         triggering_feedback: None,
                         summary: "Updated current method".into(),

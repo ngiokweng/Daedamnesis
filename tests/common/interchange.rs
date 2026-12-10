@@ -119,7 +119,7 @@ pub fn full_graph(source: &Workspace) -> FullGraph {
             .update_content(
                 experience.id,
                 format!("Corrected symbol lookup step {number}"),
-                Some(context(None)),
+                daedamnesis::ContentChange::MeaningfulRevision(context(None)),
             )
             .unwrap();
     }

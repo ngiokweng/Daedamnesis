@@ -166,7 +166,7 @@ fn complementary_and_corrected_content_retain_identity_and_recoverable_history()
             &json!({
                 "request_id": "revise-method", "experience_id": id,
                 "expected_state": current["state_token"], "content": proposed["content"],
-                "revision": revision(reason, "Improve the existing import-tracing method.")
+                "change": {"meaningful_revision": revision(reason, "Improve the existing import-tracing method.")}
             }),
         );
         let revised = read(local.path(), &id);
@@ -237,7 +237,7 @@ fn supersession_keeps_original_usable_through_pin_and_stale_lifecycle_failures()
         local.path(),
         &["update-content"],
         &json!({
-            "request_id": "replacement-wording", "experience_id": replacement_id,
+            "change":"textual_correction", "request_id": "replacement-wording", "experience_id": replacement_id,
             "expected_state": unpinned["state_token"], "content": format!("{}\n", replacement["content"].as_str().unwrap())
         }),
     );
@@ -290,7 +290,7 @@ fn supersession_keeps_original_usable_through_pin_and_stale_lifecycle_failures()
         local.path(),
         &["update-content"],
         &json!({
-            "request_id": "original-wording", "experience_id": original_id,
+            "change":"textual_correction", "request_id": "original-wording", "experience_id": original_id,
             "expected_state": old_read["state_token"], "content": format!("{}\n", original["experience"]["content"].as_str().unwrap())
         }),
     );

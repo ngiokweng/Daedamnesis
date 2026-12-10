@@ -227,7 +227,7 @@ fn replay_returns_admission_result_after_subsequent_wording_edit() {
         .update_content(
             id,
             "Inspect the imports before naming the compiler.".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     let replayed = admit(local.path(), &input);
