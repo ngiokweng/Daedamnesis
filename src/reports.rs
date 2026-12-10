@@ -490,7 +490,7 @@ impl Workspace {
                 && query.status.is_none_or(|v| v == r.status)
                 && query.experience_id.is_none_or(|v| v == r.experience_id)
         });
-        reports.sort_by(|a, b| (b.sequence, b.id).cmp(&(a.sequence, a.id)));
+        reports.sort_by_key(|report| std::cmp::Reverse((report.sequence, report.id)));
         let total = reports.len();
         Ok(ReportPage {
             items: reports
