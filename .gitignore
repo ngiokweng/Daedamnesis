@@ -1,2 +1,5 @@
 /target/
 /.agents/
+/gui/node_modules/
+/gui/test-results/
+/gui/playwright-report/

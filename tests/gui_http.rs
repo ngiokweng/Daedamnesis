@@ -1,0 +1,98 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use daedamnesis::{Workspace, WorkspaceRegistry};
+use serde_json::Value;
+
+struct Host(Child);
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn get(address: &str, path: &str, host: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let knowledge = root.path().join("knowledge");
+    Workspace::initialize(&knowledge).unwrap();
+    let registry = WorkspaceRegistry::at(root.path().join("daedamnesis"));
+    registry.add("main", &knowledge).unwrap();
+    let before = std::fs::read(root.path().join("daedamnesis/workspaces.json")).unwrap();
+    let mut child = Host(
+        Command::new(env!("CARGO_BIN_EXE_ddm"))
+            .args(["gui", "--no-open", "--port", "0"])
+            .env("LOCALAPPDATA", root.path())
+            .env("XDG_DATA_HOME", root.path())
+            .env(
+                "DAEDAMNESIS_WORKSPACE",
+                root.path().join("irrelevant-override"),
+            )
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    let stdout = child.0.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+        let _ = send.send(result);
+    });
+    let line = receive
+        .recv_timeout(Duration::from_secs(10))
+        .expect("host startup timed out")
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ready["ok"], true, "{ready}");
+    let address = ready["result"]["url"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+
+    let page = get(address, "/", address);
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("id=\"root\""));
+    let response = get(address, "/api/workspaces", address);
+    let listing: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(listing["result"]["workspaces"][0]["name"], "main");
+    let response = get(address, "/api/workspaces/main/context", address);
+    let context: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        context["workspace"],
+        serde_json::json!(knowledge.canonicalize().unwrap())
+    );
+    assert_eq!(context["result"]["name"], "main");
+    assert_eq!(
+        std::fs::read(root.path().join("daedamnesis/workspaces.json")).unwrap(),
+        before
+    );
+
+    let response = get(address, "/api/workspaces", "unrelated.example");
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    let response = get(
+        address,
+        "/api/workspaces",
+        &format!("{address}\r\nOrigin: http://unrelated.example"),
+    );
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+}
