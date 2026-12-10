@@ -508,6 +508,7 @@ Agent Reports:
   report selection ID          Read current exact application content identity
   report start                 Register before applying; JSON stdin
   report complete              Complete the original report; JSON stdin
+  report correct               Correct a completed report with Agent identity and reason; JSON stdin
   report interpret             Add an independent human interpretation; JSON stdin
   report list                  List paginated reports; JSON stdin
   report read REPORT_ID        Read immutable application evidence

@@ -50,6 +50,61 @@ impl WorkspaceSession {
 }
 
 impl Workspace {
+    /// Appends a reasoned correction by the original reporting Agent in one durable decision.
+    /// Failure diagnostics commit atomically; retry the identical request after uncertain responses.
+    pub fn correct_report(
+        &self,
+        request_id: &str,
+        id: ReportId,
+        draft: ReportCorrectionDraft,
+    ) -> io::Result<IdentifiedOutcome<AgentReport>> {
+        let session = self.session()?;
+        session.identified(request_id, "report-correction/v1", &(id, &draft), || {
+            let mut report = session
+                .stored_reports()?
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))?;
+            validate_correction(&report, &draft.agent, &draft.reason)?;
+            let completion = report.completion.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "correction requires an already completed Agent Report",
+                )
+            })?;
+            if (draft.outcome == ReportOutcome::Failure) != draft.feedback.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "correction Feedback is required exactly for Failure",
+                ));
+            }
+            let feedback = draft
+                .feedback
+                .clone()
+                .map(|f| session.prepare_report_failure_feedback(&report, f))
+                .transpose()?;
+            let previous_time = report
+                .corrections
+                .last()
+                .map_or(completion.completed_at, |c| c.recorded_at);
+            report.corrections.push(ReportCorrection {
+                activity_sequence: session.next_report_activity_sequence()?,
+                agent: draft.agent.clone(),
+                reason: draft.reason.clone(),
+                outcome: draft.outcome,
+                recorded_at: crate::system_time()?.max(previous_time),
+                feedback_id: feedback.as_ref().map(|f| f.value.id),
+            });
+            report.status = draft.outcome.status();
+            let mut prepared = session.prepare_report_change(report)?;
+            if let Some(feedback) = feedback {
+                prepared.effects.extend(feedback.effects);
+                prepared.dirty.extend(feedback.dirty);
+            }
+            Ok(prepared)
+        })
+    }
+
     /// Completes a Pending application as Failure and records its diagnostic Feedback in one decision.
     /// Retry the same request and payload after uncertain responses; no additional usage is created.
     pub fn complete_failed_report(
@@ -128,9 +183,14 @@ pub(crate) fn validate_interpretation(draft: &ReportInterpretationDraft) -> io::
 
 pub(crate) fn validate_report_declarations(report: &AgentReport) -> io::Result<()> {
     match &report.completion {
-        None if report.status == ReportStatus::Pending => {}
+        None if report.status == ReportStatus::Pending && report.corrections.is_empty() => {}
         Some(completion)
-            if completion.outcome.status() == report.status
+            if report
+                .corrections
+                .last()
+                .map_or(completion.outcome, |c| c.outcome)
+                .status()
+                == report.status
                 && completion.completed_at >= report.started_at
                 && (completion.outcome == ReportOutcome::Failure)
                     == completion.feedback_id.is_some() => {}
@@ -140,6 +200,65 @@ pub(crate) fn validate_report_declarations(report: &AgentReport) -> io::Result<(
             ));
         }
     }
+    let completion_event = report
+        .activity
+        .iter()
+        .find(|e| e.status != ReportStatus::Pending);
+    if completion_event.map(|e| e.status) != report.completion.as_ref().map(|c| c.outcome.status())
+    {
+        return Err(invalid(
+            "original completion disagrees with first terminal event",
+        ));
+    }
+    let mut previous_sequence = completion_event.map_or(0, |e| e.sequence);
+    let mut previous_time = report
+        .completion
+        .as_ref()
+        .map_or(report.started_at, |c| c.completed_at);
+    let mut previous_status = report
+        .completion
+        .as_ref()
+        .map_or(ReportStatus::Pending, |c| c.outcome.status());
+    let mut feedback_ids = std::collections::BTreeSet::new();
+    if let Some(id) = report.completion.as_ref().and_then(|c| c.feedback_id) {
+        feedback_ids.insert(id);
+    }
+    for correction in &report.corrections {
+        validate_correction(report, &correction.agent, &correction.reason)?;
+        if correction.activity_sequence <= previous_sequence
+            || correction.recorded_at < previous_time
+            || (correction.outcome == ReportOutcome::Failure) != correction.feedback_id.is_some()
+            || correction
+                .feedback_id
+                .is_some_and(|id| !feedback_ids.insert(id))
+            || !report.activity.iter().any(|e| {
+                e.sequence == correction.activity_sequence
+                    && e.previous_status == Some(previous_status)
+                    && e.status == correction.outcome.status()
+            })
+        {
+            return Err(invalid(
+                "invalid correction declaration, time, event or Failure Feedback",
+            ));
+        }
+        previous_sequence = correction.activity_sequence;
+        previous_time = correction.recorded_at;
+        previous_status = correction.outcome.status();
+    }
+    for event in report
+        .activity
+        .iter()
+        .filter(|e| e.previous_status.is_some_and(|s| s != e.status))
+    {
+        if Some(event) != completion_event
+            && !report
+                .corrections
+                .iter()
+                .any(|c| c.activity_sequence == event.sequence)
+        {
+            return Err(invalid("report transition has no retained declaration"));
+        }
+    }
     let mut previous_sequence = 0;
     for interpretation in &report.interpretations {
         validate_interpretation(&ReportInterpretationDraft {
@@ -147,6 +266,10 @@ pub(crate) fn validate_report_declarations(report: &AgentReport) -> io::Result<(
             interpretation: interpretation.interpretation.clone(),
         })?;
         if interpretation.activity_sequence <= previous_sequence
+            || report
+                .corrections
+                .iter()
+                .any(|c| c.activity_sequence == interpretation.activity_sequence)
             || interpretation.recorded_at < report.started_at
             || !report.activity.iter().any(|event| {
                 event.sequence == interpretation.activity_sequence
@@ -160,6 +283,25 @@ pub(crate) fn validate_report_declarations(report: &AgentReport) -> io::Result<(
         previous_sequence = interpretation.activity_sequence;
     }
     Ok(())
+}
+
+fn validate_correction(report: &AgentReport, agent: &str, reason: &str) -> io::Result<()> {
+    if agent != report.start.agent || reason.trim().is_empty() || reason.len() > 16_384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "correction requires the original reporting Agent and a nonblank reason (1..16384 bytes)",
+        ));
+    }
+    Ok(())
+}
+
+impl AgentReport {
+    pub(crate) fn failure_feedback_ids(&self) -> impl Iterator<Item = FeedbackId> + '_ {
+        self.completion
+            .iter()
+            .filter_map(|c| c.feedback_id)
+            .chain(self.corrections.iter().filter_map(|c| c.feedback_id))
+    }
 }
 
 pub(crate) fn validate_linked_feedback(

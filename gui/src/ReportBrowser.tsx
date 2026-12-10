@@ -57,16 +57,17 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
     void poll();
     return () => { abort.abort(); clearTimeout(timer); };
   }, [workspace, query, refresh, following, followSelection, cursor]);
+  const detailCursor = following ? undefined : cursor;
   useEffect(() => {
     if (!selected) { setDetail(undefined); return; }
     const abort = new AbortController();
     setDetail(previous => previous?.report.id === selected ? previous : undefined); setDetailError('');
     if (inspector.current && detail?.report.id !== selected) inspector.current.scrollTop = 0;
-    get<ReportDetail>(`${reportsUrl(workspace)}/${encodeURIComponent(selected)}`, abort.signal).then(setDetail).catch(error => {
+    get<ReportDetail>(`${reportsUrl(workspace)}/${encodeURIComponent(selected)}${detailCursor === undefined ? '' : `?cursor=${detailCursor}`}`, abort.signal).then(setDetail).catch(error => {
       if (!abort.signal.aborted) setDetailError(error.message);
     });
     return () => abort.abort();
-  }, [workspace, selected, detailRevision]);
+  }, [workspace, selected, detailRevision, detailCursor]);
 
   function pause() {
     if (following) { setCursor(readingCursor.current); setFollowing(false); setFollowSelection(false); }
@@ -132,7 +133,14 @@ function ReportEvidence({ detail }: { detail: ReportDetail }) {
     <p>{report.start.reason}</p>
     <dl className="experience-metadata"><dt>Report identity</dt><dd><code>{report.id}</code></dd><dt>Agent</dt><dd>{report.start.agent}</dd><dt>Task</dt><dd>{report.start.task}</dd><dt>Session</dt><dd>{report.start.session}</dd><dt>Started</dt><dd><SystemTime value={report.started_at} /></dd><dt>Original workspace</dt><dd><code>{report.workspace}</code></dd></dl>
     <p className="availability">The Agent registered this application before use. Pending records await a completion declaration; elapsed time does not imply failure.</p>
-    <section aria-label="Original completion"><dl className="experience-metadata"><dt>Original completion</dt><dd>{report.completion?.outcome ?? 'Awaiting declaration'}</dd><dt>Ended</dt><dd>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</dd></dl></section>
+    <section aria-label="Original completion"><dl className="experience-metadata"><dt>Original completion</dt><dd>{report.completion?.outcome ?? 'Awaiting declaration'}</dd><dt>Ended</dt><dd>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</dd></dl>{report.completion?.feedback_id && <p><a href={`#feedback-${report.completion.feedback_id}`}>Feedback for original completion</a></p>}</section>
+    <section aria-label="Report Corrections"><h3>Report Corrections</h3><p>Agent amendments change the current outcome while preserving the original declaration and one application.</p>
+      {report.corrections.length ? <ol className="report-corrections">{report.corrections.map((correction, index) => <li key={correction.activity_sequence}>
+        <p><strong>Correction {index + 1}: {correction.outcome}</strong> / <SystemTime value={correction.recorded_at} /></p>
+        <p>Reporting Agent: {correction.agent}</p><p className="review-observation">{correction.reason}</p>
+        {correction.feedback_id && <p><a href={`#feedback-${correction.feedback_id}`}>Feedback for correction {index + 1}</a></p>}
+      </li>)}</ol> : <p>No Report Corrections recorded.</p>}
+    </section>
     <h3>Selected content</h3><pre className="experience-content">{content.content}</pre>
     <h3>Selected Applicability</h3><dl>{Object.entries(content.applicability.facets).filter(([, value]) => value !== null).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value?.replaceAll('_', ' ')}</dd></div>)}</dl>
     {content.applicability.conditions.length ? <ul>{content.applicability.conditions.map((condition, i) => <li key={i}>{condition}</li>)}</ul> : <p>No additional conditions.</p>}

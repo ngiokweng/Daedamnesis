@@ -278,16 +278,6 @@ impl Archive {
             report.validate_activity()?;
             crate::report_review::validate_report_declarations(report)?;
             require(
-                match &report.completion {
-                    None => report.status == ReportStatus::Pending,
-                    Some(completion) => {
-                        completion.outcome.status() == report.status
-                            && completion.completed_at >= report.started_at
-                    }
-                },
-                "report completion disagrees with status or system time",
-            )?;
-            require(
                 report.sequence > 0 && report.started_at > 0 && report.workspace.is_absolute(),
                 "invalid Agent Report system context",
             )?;
@@ -356,7 +346,7 @@ impl Archive {
                 .get(&report.snapshot_id)
                 .ok_or_else(|| invalid("linked Feedback references missing snapshot"))?;
             require(
-                report.completion.as_ref().and_then(|c| c.feedback_id) == Some(feedback.id),
+                report.failure_feedback_ids().any(|id| id == feedback.id),
                 "linked Feedback is not retained by a Failure declaration",
             )?;
             crate::report_review::validate_linked_feedback(
@@ -369,7 +359,7 @@ impl Archive {
             )?;
         }
         for report in &self.agent_reports {
-            if let Some(id) = report.completion.as_ref().and_then(|c| c.feedback_id) {
+            for id in report.failure_feedback_ids() {
                 let feedback = graph
                     .feedback
                     .get(&id)

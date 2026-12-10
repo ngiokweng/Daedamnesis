@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { get, mutate } from './api';
+import { mutate } from './api';
 import { SystemTime } from './ExperienceDetails';
 import { reportsUrl, type AgentReport, type ReportDetail } from './reports';
 import { feedbackUrl, reviewRequest, type Feedback, type FeedbackCategory, type FeedbackDiagnostics, type FeedbackTriage } from './review';
@@ -22,11 +22,15 @@ export function ReportReview({ workspace, detail }: { workspace: string; detail:
       <p><strong>{interpretation.reviewer}</strong> · <SystemTime value={interpretation.recorded_at} /></p>
       <p className="review-observation">{interpretation.interpretation}</p>
     </li>)}</ol> : <p>No human interpretations recorded.</p>}
-    <InterpretationForm workspace={workspace} report={reviewed.report} onSaved={async () => setReviewed(await get<ReportDetail>(`${reportsUrl(workspace)}/${encodeURIComponent(detail.report.id)}`))} />
+    <InterpretationForm workspace={workspace} report={reviewed.report} onSaved={saved => {
+      const interpretation = saved.interpretations[saved.interpretations.length - 1];
+      // An intentional local review must not pull later Agent corrections into a frozen reading.
+      setReviewed(previous => ({ ...previous, report: { ...previous.report, interpretations: previous.report.interpretations.some(i => i.activity_sequence === interpretation.activity_sequence) ? previous.report.interpretations : [...previous.report.interpretations, interpretation] } }));
+    }} />
   </section>;
 }
 
-function InterpretationForm({ workspace, report, onSaved }: { workspace: string; report: AgentReport; onSaved: () => Promise<void> }) {
+function InterpretationForm({ workspace, report, onSaved }: { workspace: string; report: AgentReport; onSaved: (report: AgentReport) => void }) {
   const id = useId();
   const [reviewer, setReviewer] = useState('');
   const [interpretation, setInterpretation] = useState('');
@@ -42,8 +46,8 @@ function InterpretationForm({ workspace, report, onSaved }: { workspace: string;
     request.current = reviewRequest(request.current, input);
     setSaving(true);
     try {
-      await mutate(`${reportsUrl(workspace)}/${encodeURIComponent(report.id)}/interpretations`, 'POST', { ...input, request_id: request.current.requestId });
-      await onSaved(); setInterpretation(''); request.current = undefined;
+      const saved = await mutate<{ value: AgentReport }>(`${reportsUrl(workspace)}/${encodeURIComponent(report.id)}/interpretations`, 'POST', { ...input, request_id: request.current.requestId });
+      onSaved(saved.value); setInterpretation(''); request.current = undefined;
       setStatus('Interpretation saved. Agent outcome and totals are unchanged.');
     } catch (error) { setError((error as Error).message); }
     finally { setSaving(false); }
@@ -65,7 +69,7 @@ function FeedbackReview({ workspace, diagnostics }: { workspace: string; diagnos
   const triage = feedback.triage;
   const state = typeof triage === 'string' ? triage : Object.keys(triage)[0];
   const diagnosis = typeof triage === 'string' ? undefined : Object.values(triage)[0] as { reason: string; category?: FeedbackCategory };
-  return <section className="feedback-review">
+  return <section id={`feedback-${feedback.id}`} tabIndex={-1} className="feedback-review">
     <h4>Diagnostic submission</h4>
     <dl><dt>Feedback identity</dt><dd><code>{feedback.id}</code></dd><dt>Submitted category</dt><dd>{readable(feedback.initial_category)}</dd><dt>Submitted outcome</dt><dd>{feedback.outcome}</dd><dt>Analysis context</dt><dd className="review-observation">{feedback.analysis_context}</dd></dl>
     <p className="review-observation">{feedback.observation}</p>

@@ -46,6 +46,38 @@ fn event_key(report: &AgentReport, event: &ReportActivity) -> String {
 }
 
 impl WorkspaceSession {
+    pub(crate) fn report_at_cursor(
+        &self,
+        id: ReportId,
+        cursor: Option<u64>,
+    ) -> io::Result<Option<AgentReport>> {
+        let reports = self.stored_reports()?;
+        let Some(cursor) = cursor else {
+            return Ok(reports.into_iter().find(|r| r.id == id));
+        };
+        let index = self.observe_report_activity(&reports)?;
+        if cursor > index.cursor {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "report activity cursor is ahead of this workspace",
+            ));
+        }
+        let Some(mut report) = reports.into_iter().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        let Some(event) = report
+            .activity
+            .iter()
+            .rev()
+            .find(|e| index.observations[&event_key(&report, e)] <= cursor)
+        else {
+            return Ok(None);
+        };
+        let sequence = event.sequence;
+        report.retain_activity(sequence);
+        Ok(Some(report))
+    }
+
     fn observe_report_activity(&self, reports: &[AgentReport]) -> io::Result<ActivityIndex> {
         let path = self
             .experiences
@@ -93,6 +125,23 @@ impl WorkspaceSession {
 }
 
 impl AgentReport {
+    fn retain_activity(&mut self, sequence: u64) {
+        self.status = self
+            .activity
+            .iter()
+            .find(|e| e.sequence == sequence)
+            .unwrap()
+            .status;
+        self.activity_sequence = sequence;
+        self.activity.retain(|e| e.sequence <= sequence);
+        self.interpretations
+            .retain(|i| i.activity_sequence <= sequence);
+        self.corrections.retain(|c| c.activity_sequence <= sequence);
+        if self.status == ReportStatus::Pending {
+            self.completion = None;
+        }
+    }
+
     pub(crate) fn validate_activity(&self) -> io::Result<()> {
         let mut previous_sequence = 0;
         let mut previous_status = None;
@@ -187,19 +236,9 @@ impl Workspace {
             if !query.status.is_none_or(|v| v == event.status) {
                 continue;
             }
-            report.status = event.status;
-            report.activity_sequence = event.sequence;
             let historical_sequence = event.sequence;
             let observed_sequence = index.observations[&event_key(&report, event)];
-            report
-                .activity
-                .retain(|e| e.sequence <= historical_sequence);
-            report
-                .interpretations
-                .retain(|i| i.activity_sequence <= historical_sequence);
-            if report.status == ReportStatus::Pending {
-                report.completion = None;
-            }
+            report.retain_activity(historical_sequence);
             history.push((observed_sequence, report));
         }
         history.sort_by_key(|item| std::cmp::Reverse((item.0, item.1.id)));

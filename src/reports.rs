@@ -144,6 +144,38 @@ pub struct ReportCompletion {
     pub feedback_id: Option<FeedbackId>,
 }
 
+/// Agent-supplied amendment to an existing completed application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportCorrectionDraft {
+    /// Must exactly match the original reporting Agent declaration; not authentication.
+    pub agent: String,
+    /// Required explanation of why the earlier assessment changed.
+    pub reason: String,
+    /// New effective terminal outcome.
+    pub outcome: ReportOutcome,
+    /// Required exactly when correcting to Failure; evidence derives from the original snapshot.
+    pub feedback: Option<FailureFeedbackDraft>,
+}
+
+/// Retained correction declaration; earlier completions and corrections remain immutable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportCorrection {
+    /// Source event used to reconstruct historical views.
+    pub activity_sequence: u64,
+    /// Original reporting Agent's declared identity.
+    pub agent: String,
+    /// Explanation for the changed assessment.
+    pub reason: String,
+    /// Effective outcome after this correction.
+    pub outcome: ReportOutcome,
+    /// System time in Unix milliseconds.
+    pub recorded_at: u64,
+    /// Diagnostic evidence retained for this Failure declaration only.
+    pub feedback_id: Option<FeedbackId>,
+}
+
 /// Failure observation; application identity and Bundle context come from retained evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +278,8 @@ pub struct AgentReport {
     pub status: ReportStatus,
     /// First terminal declaration. Completion retries never replace it.
     pub completion: Option<ReportCompletion>,
+    /// Append-only reporting Agent amendments, independent of human interpretations.
+    pub corrections: Vec<ReportCorrection>,
     /// Append-only human readings, separate from original Agent declarations and totals.
     pub interpretations: Vec<ReportInterpretation>,
 }
@@ -448,7 +482,7 @@ impl WorkspaceSession {
         for report in &reports {
             crate::report_review::validate_report_declarations(report)?;
             report.validate_activity()?;
-            if let Some(id) = report.completion.as_ref().and_then(|c| c.feedback_id) {
+            for id in report.failure_feedback_ids() {
                 let feedback = self.read_feedback(id)?.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -476,6 +510,22 @@ impl WorkspaceSession {
                     &feedback,
                     trace.as_ref(),
                 )?;
+            }
+        }
+        let feedback: Vec<Feedback> = crate::interchange::records(
+            &self.experiences.parent().unwrap().join("feedback/records"),
+            false,
+            |f: &Feedback| f.id.to_string(),
+        )?;
+        for feedback in feedback.iter().filter(|f| f.report_id.is_some()) {
+            if !reports.iter().any(|r| {
+                Some(r.id) == feedback.report_id
+                    && r.failure_feedback_ids().any(|id| id == feedback.id)
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "linked Feedback is not retained by its report Failure declarations",
+                ));
             }
         }
         Ok(reports)
@@ -651,6 +701,7 @@ impl Workspace {
                 started_at: crate::system_time()?,
                 status: ReportStatus::Pending,
                 completion: None,
+                corrections: vec![],
                 interpretations: vec![],
             };
             effects.push(MutationEffect::Create {
@@ -705,8 +756,18 @@ impl Workspace {
 
     /// Reads a report with its retained full snapshot; missing reports return None.
     pub fn read_report(&self, id: ReportId) -> io::Result<Option<ReportDetail>> {
+        self.read_report_at_cursor(id, None)
+    }
+
+    /// Reads retained evidence and declarations visible at a local polling cursor; None reads latest.
+    /// Later correction diagnostics are omitted while original Failure evidence remains retained.
+    pub fn read_report_at_cursor(
+        &self,
+        id: ReportId,
+        cursor: Option<u64>,
+    ) -> io::Result<Option<ReportDetail>> {
         let session = self.session()?;
-        let Some(report) = session.stored_reports()?.into_iter().find(|r| r.id == id) else {
+        let Some(report) = session.report_at_cursor(id, cursor)? else {
             return Ok(None);
         };
         let snapshot = session
@@ -730,7 +791,9 @@ impl Workspace {
             |f: &Feedback| f.id.to_string(),
         )?
         .into_iter()
-        .filter(|f| f.report_id == Some(report.id))
+        .filter(|f| {
+            f.report_id == Some(report.id) && report.failure_feedback_ids().any(|id| id == f.id)
+        })
         .map(|f| {
             session.feedback_diagnostics(f.id)?.ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "missing linked Feedback")
