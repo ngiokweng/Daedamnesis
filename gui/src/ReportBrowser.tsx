@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { get } from './api';
 import { SystemTime } from './ExperienceDetails';
+import { ReportReview } from './ReportReview';
 import { reportsUrl, type ReportPage, type ReportDetail, type ReportLivePage } from './reports';
 import './reports.css';
 
@@ -84,7 +85,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
     <search>
       <form className="experience-filters report-filters" aria-label="Filter Agent Reports" action={reportsUrl(workspace)} method="get" onSubmit={apply}>
         {(['agent', 'task', 'session', 'experience_id'] as const).map(key => <div key={key}><label htmlFor={`report-${key}`}>{key === 'experience_id' ? 'Experience' : key[0].toUpperCase() + key.slice(1)} identity</label><input id={`report-${key}`} name={key} value={filters[key]} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setFilters({ ...filters, [key]: event.target.value })} /></div>)}
-        <div><label htmlFor="report-status">Report status</label><select id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option><option value="success">Success</option><option value="cancelled">Cancelled</option><option value="inconclusive">Inconclusive</option></select></div>
+        <div><label htmlFor="report-status">Report status</label><select id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option><option value="success">Success</option><option value="failure">Failure</option><option value="cancelled">Cancelled</option><option value="inconclusive">Inconclusive</option></select></div>
         <div><label htmlFor="report-page-size">Reports per page</label><select id="report-page-size" name="page_size" value={filters.page_size} onChange={event => setFilters({ ...filters, page_size: event.target.value })}><option>10</option><option>25</option><option>50</option><option>100</option></select></div>
         <button type="submit">Apply filters</button><button type="button" onClick={() => setRefresh(v => v + 1)} disabled={loading}>Refresh</button>
       </form>
@@ -115,7 +116,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
         {!selected && <><p className="eyebrow">APPLICATION EVIDENCE</p><h2>Select an Agent Report</h2><p>Read the Agent’s declaration and the exact content selected before application.</p></>}
         {selected && !detail && !detailError && <p>Opening Agent Report…</p>}
         {detailError && <p role="alert" className="error">{detailError}</p>}
-        {detail && <ReportEvidence detail={detail} />}
+        {detail && <><ReportEvidence detail={detail} /><ReportReview key={`${workspace}/${detail.report.id}`} workspace={workspace} detail={detail} /></>}
       </aside>
     </div></div>
   </>;

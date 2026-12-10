@@ -1,0 +1,10 @@
+.report-review { border-block-start: 1px solid var(--line); margin-block-start: 1.5rem; padding-block-start: .75rem; }
+.feedback-review { padding-block-end: 1rem; }
+.review-form fieldset { display: grid; gap: .65rem; min-inline-size: 0; padding: 1rem; border: 1px solid var(--line); }
+.review-form input, .review-form select, .review-form textarea { inline-size: 100%; box-sizing: border-box; min-inline-size: 0; min-block-size: 48px; font: inherit; font-size: max(1rem, 1em); padding: .6rem; color: var(--ink); background: var(--panel); border: 1px solid var(--control-line); border-radius: .25rem; }
+.review-form button { min-block-size: 48px; white-space: normal; }
+.review-form :user-invalid { border-color: var(--danger, #b42318); }
+.review-form :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.review-observation { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-interpretations { padding-inline-start: 1.25rem; }
+.review-interpretations li { border-block-end: 1px solid var(--line); padding-block: .5rem; }
