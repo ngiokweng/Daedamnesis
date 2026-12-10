@@ -1,0 +1,147 @@
+//! Durable report activity and stable historical pages for independent local readers.
+
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::io;
+
+/// One persisted declaration change, committed atomically with its report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportActivity {
+    /// Monotonic workspace-local activity order, independent of start order.
+    pub sequence: u64,
+    /// State before this declaration; absent only for the original start.
+    pub previous_status: Option<ReportStatus>,
+    /// State after this declaration.
+    pub status: ReportStatus,
+}
+
+/// A historical page and new activity observed under the same workspace lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportLivePage {
+    /// Page as of the requested reading cursor, or current page when following.
+    pub page: ReportPage,
+    /// Latest durable activity observed in this workspace.
+    pub activity_cursor: u64,
+    /// Matching declarations since the reading cursor, including departures from a status filter.
+    pub new_activity: usize,
+    /// Current matching report with the most recent declaration, for explicit following.
+    pub latest_report_id: Option<ReportId>,
+}
+
+impl AgentReport {
+    pub(crate) fn validate_activity(&self) -> io::Result<()> {
+        let mut previous_sequence = 0;
+        let mut previous_status = None;
+        for event in &self.activity {
+            if event.sequence <= previous_sequence || event.previous_status != previous_status {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid report activity chain",
+                ));
+            }
+            if previous_status.is_none() && event.status != ReportStatus::Pending {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "report activity must begin Pending",
+                ));
+            }
+            previous_sequence = event.sequence;
+            previous_status = Some(event.status);
+        }
+        if previous_status != Some(self.status) || previous_sequence != self.activity_sequence {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "report activity does not match effective declaration",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Workspace {
+    /// Reads authoritative reports afresh and returns a stable page at `view_cursor`.
+    /// Pass None to follow current activity. Filters and pagination apply to the historical view;
+    /// the activity count also includes matching reports which left the requested status.
+    pub fn poll_reports(
+        &self,
+        query: ReportQuery,
+        view_cursor: Option<u64>,
+    ) -> io::Result<ReportLivePage> {
+        if !(1..=100).contains(&query.page_size) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "report page_size must be between 1 and 100",
+            ));
+        }
+        let session = self.session()?;
+        let reports = session.stored_reports()?;
+        let activity_cursor = reports
+            .iter()
+            .map(|r| r.activity_sequence)
+            .max()
+            .unwrap_or(0);
+        let cursor = view_cursor.unwrap_or(activity_cursor);
+        if cursor > activity_cursor {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "report activity cursor is ahead of this workspace",
+            ));
+        }
+        let matches_identity = |r: &AgentReport| {
+            query.agent.as_ref().is_none_or(|v| *v == r.start.agent)
+                && query.task.as_ref().is_none_or(|v| *v == r.start.task)
+                && query.session.as_ref().is_none_or(|v| *v == r.start.session)
+                && query.experience_id.is_none_or(|v| v == r.experience_id)
+        };
+        let mut new_activity = 0;
+        let mut latest = None;
+        let mut history = Vec::new();
+        for mut report in reports.into_iter().filter(matches_identity) {
+            report.validate_activity()?;
+            for event in &report.activity {
+                if event.sequence > cursor
+                    && query.status.is_none_or(|status| {
+                        event.status == status || event.previous_status == Some(status)
+                    })
+                {
+                    new_activity += 1;
+                }
+            }
+            if query.status.is_none_or(|v| v == report.status) {
+                let candidate = (report.activity_sequence, report.id);
+                if latest.is_none_or(|v| candidate > v) {
+                    latest = Some(candidate);
+                }
+            }
+            let Some(event) = report.activity.iter().rev().find(|e| e.sequence <= cursor) else {
+                continue;
+            };
+            if !query.status.is_none_or(|v| v == event.status) {
+                continue;
+            }
+            report.status = event.status;
+            report.activity_sequence = event.sequence;
+            report.activity.retain(|e| e.sequence <= cursor);
+            history.push(report);
+        }
+        history.sort_by(|a, b| (b.sequence, b.id).cmp(&(a.sequence, a.id)));
+        let total = history.len();
+        Ok(ReportLivePage {
+            page: ReportPage {
+                items: history
+                    .into_iter()
+                    .skip(query.offset)
+                    .take(query.page_size)
+                    .collect(),
+                total,
+                offset: query.offset,
+                page_size: query.page_size,
+                activity_cursor: cursor,
+            },
+            activity_cursor,
+            new_activity,
+            latest_report_id: latest.map(|(_, id)| id),
+        })
+    }
+}
