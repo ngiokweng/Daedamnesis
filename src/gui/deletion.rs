@@ -9,14 +9,10 @@ pub(super) struct DeleteInput {
 }
 
 pub(super) async fn remove(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    SelectedWorkspace(context): SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<DeleteInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(value) => value,
-        Err(error) => return registry_error(error),
-    };
     let result = (|| {
         let Json(input) = input
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.body_text()))?;

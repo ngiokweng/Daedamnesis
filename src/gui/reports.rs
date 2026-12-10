@@ -1,9 +1,9 @@
 //! Explicit-workspace HTTP adapter for retained Agent Reports and their derived metrics.
-use super::{knowledge_error, registry_error};
+use super::knowledge_error;
 use crate::{ExperienceId, ReportId, ReportOutcome, ReportQuery, Workspace, WorkspaceRegistry};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -47,14 +47,10 @@ struct CorrectionInput {
 }
 
 async fn correct(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<CorrectionInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = (|| {
         let id = ReportId::parse_str(&id).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity")
@@ -87,14 +83,10 @@ struct DetailQuery {
 }
 
 async fn complete(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<CompletionInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = (|| {
         let id = ReportId::parse_str(&id).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity")
@@ -126,13 +118,9 @@ async fn complete(
 }
 
 async fn metrics(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = ExperienceId::parse_str(&id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Experience identity"))
         .and_then(|id| Workspace::open(&context.path)?.read_report_metrics(id))
@@ -147,14 +135,9 @@ async fn metrics(
     }
 }
 async fn list(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
     query: Result<Query<ReportQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = query
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))
         .and_then(|Query(query)| Workspace::open(&context.path)?.list_reports(query));
@@ -164,14 +147,10 @@ async fn list(
     }
 }
 async fn detail(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     query: Result<Query<DetailQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = ReportId::parse_str(&id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity"))
         .and_then(|id| {

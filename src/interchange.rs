@@ -134,8 +134,35 @@ impl WorkspaceSession {
     }
 
     fn prepare_import(&self, bytes: &[u8]) -> io::Result<crate::replay::PreparedMutation<()>> {
-        let incoming = Archive::parse(bytes)?;
+        let mut incoming = Archive::parse(bytes)?;
         let current = self.archive()?;
+        let mut snapshots = current.application_snapshots;
+        let mut snapshot_ids = BTreeMap::new();
+        for snapshot in incoming.application_snapshots {
+            let incoming_id = snapshot.id;
+            // Existing destination references (including older duplicate evidence) must stay
+            // stable on reimport; the same UUID with altered evidence is still a collision.
+            let canonical = if let Some(existing) = snapshots.iter().find(|s| s.id == snapshot.id) {
+                require(
+                    existing == &snapshot,
+                    "conflicting Application Snapshot identity",
+                )?;
+                existing.id
+            } else if let Some(existing) =
+                snapshots.iter().find(|s| s.selection == snapshot.selection)
+            {
+                // New identities share complete, group-free evidence with the destination.
+                existing.id
+            } else {
+                let id = snapshot.id;
+                snapshots.push(snapshot);
+                id
+            };
+            snapshot_ids.insert(incoming_id, canonical);
+        }
+        for report in &mut incoming.agent_reports {
+            report.snapshot_id = snapshot_ids[&report.snapshot_id];
+        }
         let archive = Archive {
             version: 2,
             experiences: merge(current.experiences, incoming.experiences, |e| {
@@ -157,11 +184,7 @@ impl WorkspaceSession {
             agent_reports: merge(current.agent_reports, incoming.agent_reports, |r| {
                 r.id.to_string()
             })?,
-            application_snapshots: merge(
-                current.application_snapshots,
-                incoming.application_snapshots,
-                |s| s.id.to_string(),
-            )?,
+            application_snapshots: snapshots,
         };
         archive.validate()?;
         let root = self.experiences.parent().unwrap();

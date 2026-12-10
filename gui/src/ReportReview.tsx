@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { mutate } from './api';
+import { mutate, requestAttempt } from './api';
 import { SystemTime } from './ExperienceDetails';
 import { reportsUrl, type AgentReport, type ReportDetail } from './reports';
-import { feedbackUrl, reviewRequest, type Feedback, type FeedbackCategory, type FeedbackDiagnostics, type FeedbackTriage } from './review';
+import { feedbackUrl, type Feedback, type FeedbackCategory, type FeedbackDiagnostics, type FeedbackTriage } from './review';
 import './review.css';
 
 const categories: FeedbackCategory[] = ['retrieval_mismatch', 'applicability_mismatch', 'experience_content_error', 'bundle_error'];
@@ -38,12 +38,12 @@ function InterpretationForm({ workspace, report, onSaved }: { workspace: string;
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const errorSummary = useRef<HTMLParagraphElement>(null);
-  const request = useRef<ReturnType<typeof reviewRequest>>(undefined);
+  const request = useRef<ReturnType<typeof requestAttempt>>(undefined);
   useEffect(() => { if (error) errorSummary.current?.focus(); }, [error]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setStatus('');
     const input = { reviewer, interpretation };
-    request.current = reviewRequest(request.current, input);
+    request.current = requestAttempt(request.current, input);
     setSaving(true);
     try {
       const saved = await mutate<{ value: AgentReport }>(`${reportsUrl(workspace)}/${encodeURIComponent(report.id)}/interpretations`, 'POST', { ...input, request_id: request.current.requestId });
@@ -94,12 +94,12 @@ function TriageForm({ workspace, feedback, onSaved }: { workspace: string; feedb
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const errorSummary = useRef<HTMLParagraphElement>(null);
-  const request = useRef<ReturnType<typeof reviewRequest>>(undefined);
+  const request = useRef<ReturnType<typeof requestAttempt>>(undefined);
   useEffect(() => { if (error) errorSummary.current?.focus(); }, [error]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setStatus('');
     const triage: FeedbackTriage = diagnosis === 'reclassified' ? { reclassified: { category: category as FeedbackCategory, reason } } : diagnosis === 'confirmed' ? { confirmed: { reason } } : { unresolved: { reason } };
-    request.current = reviewRequest(request.current, triage);
+    request.current = requestAttempt(request.current, triage);
     setSaving(true);
     try {
       const result = await mutate<{ value: Feedback }>(`${feedbackUrl(workspace, feedback.id)}/triage`, 'POST', { request_id: request.current.requestId, triage });

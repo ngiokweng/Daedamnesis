@@ -13,14 +13,10 @@ pub(super) struct LifecycleInput {
 
 /// Applies the named workspace's reasoned decision and returns its persisted result or core error.
 pub(super) async fn transition(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<LifecycleInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return registry_error(error),
-    };
     let result = (|| {
         let Json(input) = input
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.body_text()))?;

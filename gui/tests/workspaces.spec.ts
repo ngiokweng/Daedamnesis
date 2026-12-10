@@ -42,3 +42,41 @@ test('an unavailable registration reports its core error and lets the user choos
   await expect(page.getByText('Workspace ready', { exact: true })).toBeVisible();
   expect(host.cli('workspace', 'list').result.current).toBe('alpha');
 });
+
+
+test('a rebound registration never retargets an already selected window or its unsaved admission', async ({ page, context, host }) => {
+  await page.goto(host.url);
+  await page.getByRole('link', { name: 'Open alpha', exact: true }).click();
+  await expect(page.getByText('Workspace ready', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'New Experience', exact: true }).click();
+  const form = page.getByRole('form', { name: 'New Experience', exact: true });
+  await form.getByLabel('Title (required)').fill('Unsaved original method');
+  await form.getByLabel('Markdown body (required)').fill('Belongs only in the original workspace.');
+  await form.getByLabel('Originating analysis review (required)').selectOption('human');
+  const originalUrl = page.url();
+  const other = await context.newPage();
+  await other.goto(host.url);
+  await other.getByRole('button', { name: 'Remove registration alpha', exact: true }).click();
+  await other.getByRole('button', { name: 'Confirm removal alpha', exact: true }).click();
+  await other.getByRole('button', { name: 'Initialize new workspace', exact: true }).click();
+  await other.getByLabel('Registry name (required)').fill('alpha');
+  await other.getByLabel('Absolute directory path (required)').fill(join(host.root, 'replacement-\u77e5\u8b58'));
+  await other.getByRole('button', { name: 'Initialize and open', exact: true }).click();
+  await expect(other.getByText('Workspace ready', { exact: true })).toBeVisible();
+  await form.getByRole('button', { name: 'Admit Experience', exact: true }).click();
+  await expect(form.getByRole('alert')).toContainText('registration changed');
+  await expect(form.getByLabel('Title (required)')).toHaveValue('Unsaved original method');
+  expect(host.cli('--workspace', join(host.root, 'replacement-\u77e5\u8b58'), 'export').experiences).toEqual([]);
+  expect(host.cli('--workspace', join(host.root, 'alpha'), 'export').experiences).toEqual([]);
+  await page.getByRole('link', { name: 'Agent Reports', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('registration changed');
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('registration changed');
+  await page.goto(originalUrl);
+  await expect(page.getByRole('alert')).toContainText('registration changed');
+  await page.getByRole('link', { name: 'Choose another workspace', exact: true }).click();
+  await page.getByRole('link', { name: 'Open alpha', exact: true }).click();
+  await expect(page.getByText('Workspace ready', { exact: true })).toBeVisible();
+  await expect(page.locator('.context-bar code')).toHaveText(await other.locator('.context-bar code').innerText());
+  expect(host.cli('workspace', 'current').result.current).toBe('alpha');
+});

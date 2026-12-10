@@ -1,10 +1,10 @@
 //! Workspace-scoped polling adapter; each request rereads the shared durable core.
 
-use super::{knowledge_error, registry_error};
+use super::knowledge_error;
 use crate::{ExperienceId, ReportQuery, ReportStatus, Workspace, WorkspaceRegistry};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::Query,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -31,14 +31,9 @@ pub(super) fn routes() -> Router<Arc<WorkspaceRegistry>> {
 }
 
 async fn poll(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
     query: Result<Query<LiveQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = query
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))
         .and_then(|Query(query)| {

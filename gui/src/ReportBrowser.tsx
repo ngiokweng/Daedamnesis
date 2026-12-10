@@ -70,7 +70,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
   }, [workspace, selected, detailRevision, detailCursor]);
 
   function pause() {
-    if (following) { setCursor(readingCursor.current); setFollowing(false); setFollowSelection(false); }
+    if (following && readingCursor.current !== undefined) { setCursor(readingCursor.current); setFollowing(false); setFollowSelection(false); }
   }
   function navigate(offset: number) { pause(); setQuery({ ...query, offset }); }
   function follow() {
@@ -91,7 +91,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
         <button type="submit">Apply filters</button><button type="button" onClick={() => setRefresh(v => v + 1)} disabled={loading}>Refresh</button>
       </form>
     </search>
-    <div className="report-live-controls"><button type="button" onClick={following ? pause : follow}>{following ? 'Pause live updates' : 'Follow latest activity'}</button><span>{following ? 'Live updates' : 'Reading history; position preserved'}</span></div>
+    <div className="report-live-controls"><button type="button" disabled={following && !page} onClick={following ? pause : follow}>{following ? 'Pause live updates' : 'Follow latest activity'}</button><span>{following ? 'Live updates' : 'Reading history; position preserved'}</span></div>
     <p role="status" className="experience-count">{page ? `${page.total} ${page.total === 1 ? 'report' : 'reports'} · ${page.total ? page.offset + 1 : 0}–${Math.min(page.offset + page.page_size, page.total)} shown${!following ? ` · ${newActivity} new ${newActivity === 1 ? 'activity' : 'activities'}` : ''}` : ''}</p>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="workspace-panel"><div className="table-split experience-split">

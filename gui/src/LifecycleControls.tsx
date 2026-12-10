@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { get, mutate } from './api';
+import { get, mutate, requestAttempt } from './api';
 import { experiencesUrl, type CurrentExperience, type Lifecycle } from './experiences';
 import './lifecycle.css';
 
@@ -16,7 +16,7 @@ export function LifecycleControls({ workspace, current, onChanged }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const attempt = useRef<{ payload: string; requestId: string } | undefined>(undefined);
+  const attempt = useRef<ReturnType<typeof requestAttempt>>(undefined);
   const url = `${experiencesUrl(workspace)}/${encodeURIComponent(current.experience.id)}`;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -31,9 +31,7 @@ export function LifecycleControls({ workspace, current, onChanged }: {
     const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const next = submitter?.value === 'retired' ? 'retired' : target;
     const input = { expected_state: current.state_token, target: next, reason };
-    const payload = JSON.stringify(input);
-    // A lost response can follow a durable commit. Retrying this exact decision must replay it.
-    if (attempt.current?.payload !== payload) attempt.current = { payload, requestId: crypto.randomUUID() };
+    attempt.current = requestAttempt(attempt.current, input);
     setBusy(true);
     setError('');
     setMessage('');

@@ -105,3 +105,49 @@ test('completion activity crosses status filters without replacing the report be
   await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('inconclusive');
   await expect(page.getByRole('button', { name: /Completion application 25 ·/ })).toHaveAttribute('aria-pressed', 'true');
 });
+
+
+test('pause waits for a real initial baseline and freezes rows while independent CLI activity accumulates', async ({ page, host }) => {
+  const path = join(host.root, 'alpha');
+  const experience = host.cliInput(['--workspace', path, 'admit'], { title: 'Initial baseline', content: 'Read retained baseline evidence.', applicability: { facets: {}, conditions: [] }, tags: [], review: 'human' }).result.experience;
+  const selected = host.cli('--workspace', path, 'report', 'selection', experience.id).result;
+  const start = (index: number) => host.cliInput(['--workspace', path, 'report', 'start'], {
+    request_id: `baseline/${index}`, selection: { source: 'current', experience_id: experience.id, content_id: selected.content_id, statistics_group: selected.statistics_group },
+    agent: 'baseline-agent', task: 'imports', session: 'baseline', reason: `Baseline application ${index}`,
+  });
+  for (let index = 0; index < 26; index++) start(index);
+  let release!: () => void;
+  let captured!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const responseCaptured = new Promise<void>(resolve => { captured = resolve; });
+  await page.route('**/reports/live?*', async route => {
+    const response = await route.fetch();
+    captured();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.goto(`${host.url}workspace?workspace=alpha&view=reports`);
+  await responseCaptured;
+  try {
+    await expect(page.getByRole('button', { name: 'Pause live updates', exact: true })).toBeDisabled();
+    await expect(page.getByText('Reading history; position preserved', { exact: true })).toHaveCount(0);
+  } finally { release(); }
+  const pause = page.getByRole('button', { name: 'Pause live updates', exact: true });
+  await expect(pause).toBeEnabled();
+  await pause.click();
+  await expect(page.getByRole('status')).toContainText('26 reports');
+  await expect(page.getByRole('status')).toContainText('0 new activities');
+  const table = page.getByRole('region', { name: 'Agent Reports table' });
+  await table.evaluate(element => { element.scrollTop = 120; });
+  const position = await table.evaluate(element => element.scrollTop);
+  const rows = await table.locator('tbody').innerText();
+  start(26);
+  await expect(page.getByRole('status')).toContainText('1 new activity', { timeout: 3000 });
+  await expect(page.getByRole('status')).toContainText('26 reports');
+  expect(await table.locator('tbody').innerText()).toBe(rows);
+  expect(await table.evaluate(element => element.scrollTop)).toBe(position);
+  await page.getByRole('button', { name: 'Follow latest activity', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('27 reports');
+  await expect(page.getByRole('button', { name: /Baseline application 26/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(await table.evaluate(element => element.scrollTop)).toBe(0);
+});

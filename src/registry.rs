@@ -160,11 +160,29 @@ impl WorkspaceRegistry {
     }
     /// Opens a named workspace through the application core without saving a selection.
     pub fn open(&self, name: &str) -> Result<WorkspaceContext, RegistryError> {
+        self.open_bound(name, None)
+    }
+
+    /// Opens a captured registration only if its path matches the optional selected identity.
+    pub(crate) fn open_bound(
+        &self,
+        name: &str,
+        expected: Option<&Path>,
+    ) -> Result<WorkspaceContext, RegistryError> {
         validate_name(name)?;
         let registry = Registry::read(&self.directory.join("workspaces.json"))?;
+        let path = registry.require(name)?;
+        // Core open can recover durable decisions. Refuse rebinding before even that operation.
+        if expected.is_some_and(|expected| expected != path) {
+            return Err(RegistryError {
+                code: "workspace_changed",
+                exit: 7,
+                message: "Workspace registration changed. Choose the workspace again before continuing; your unsaved form is retained.".into(),
+            });
+        }
         Ok(WorkspaceContext {
             name: name.to_owned(),
-            path: checked_workspace(registry.require(name)?)?,
+            path: checked_workspace(path)?,
         })
     }
 }

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { get } from './api';
+import { get, workspaceUrl } from './api';
 import { experiencesUrl, type ReportMetrics, type ExperienceReportMetrics } from './experiences';
 
 /** Links totals to reports selecting exactly the requested Experience and optional group. */
 export function ReportEvidenceLink({ workspace, experienceId, title, statisticsGroup }: { workspace: string; experienceId: string; title: string; statisticsGroup?: string }) {
-  const params = new URLSearchParams({ workspace, view: 'reports', experience_id: experienceId });
+  const params = new URLSearchParams({ view: 'reports', experience_id: experienceId });
   if (statisticsGroup) params.set('statistics_group', statisticsGroup);
-  return <a href={`/workspace?${params}`} aria-label={`View ${statisticsGroup ? 'current group ' : ''}Agent Reports for ${title}`}>{statisticsGroup ? 'View current group Agent Reports' : 'View Agent Reports'}</a>;
+  return <a href={`${workspaceUrl(workspace)}&${params}`} aria-label={`View ${statisticsGroup ? 'current group ' : ''}Agent Reports for ${title}`}>{statisticsGroup ? 'View current group Agent Reports' : 'View Agent Reports'}</a>;
 }
 
 /** Presents all six effective-status counts without inferring outcomes from elapsed time. */

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { mutate } from './api';
+import { mutate, requestAttempt } from './api';
 import { experiencesUrl, type CurrentExperience } from './experiences';
 import { MarkdownPreview } from './MarkdownPreview';
 import './editing.css';
@@ -37,7 +37,7 @@ export function ExperienceEditor({ workspace, current, onSaved, onCancel }: {
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const request = useRef<{ serialized: string; requestId: string } | undefined>(undefined);
+  const request = useRef<ReturnType<typeof requestAttempt>>(undefined);
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => { if (error) errorSummary.current?.focus(); }, [error]);
   const parsedConditions = original && conditions === original.applicability.conditions.join('\n')
@@ -55,8 +55,7 @@ export function ExperienceEditor({ workspace, current, onSaved, onCancel }: {
     const change = meaningful ? { meaningful_revision: { reason, summary, triggering_feedback: feedback.trim() || null } } : classification === 'textual_correction' ? 'textual_correction' : null;
     const input = current ? { expected_state: current.state_token, edit: { ...fields, change } } : { ...fields, bundle_references: pins, review: review === 'human' ? 'human' : { trusted_automation: { pipeline } } };
     // A lost response must retry the same decision; editing the payload starts a new request.
-    const serialized = JSON.stringify(input);
-    if (request.current?.serialized !== serialized) request.current = { serialized, requestId: crypto.randomUUID() };
+    request.current = requestAttempt(request.current, input);
     setSaving(true);
     try {
       const url = current ? `${experiencesUrl(workspace)}/${encodeURIComponent(current.experience.id)}/edit` : experiencesUrl(workspace);

@@ -36,12 +36,22 @@ fn mutate(address: &str, method: &str, path: &str, body: Value) -> Value {
 }
 
 fn mutation_response(address: &str, method: &str, path: &str, body: Value) -> String {
+    mutation_response_with_binding(address, method, path, body, "")
+}
+
+fn mutation_response_with_binding(
+    address: &str,
+    method: &str,
+    path: &str,
+    body: Value,
+    binding: &str,
+) -> String {
     let body = serde_json::to_string(&body).unwrap();
     let mut stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{binding}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response
@@ -289,6 +299,67 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
         serde_json::json!({}),
     );
     assert_eq!(response["result"]["name"], "register");
+
+    // Reusing the alias must fail before route parsing or any knowledge operation.
+    let replacement = Workspace::initialize(root.path().join("replacement")).unwrap();
+    registry
+        .register_for_gui("main", root.path().join("replacement"))
+        .unwrap();
+    let original_before = workspace.export().unwrap();
+    let replacement_before = replacement.export().unwrap();
+    let binding = format!("X-Daedamnesis-Workspace: {}\r\n", context["workspace"]);
+    let routes = [
+        ("GET", "context"),
+        ("GET", "experiences"),
+        ("GET", "experiences/invalid"),
+        ("GET", "bundles"),
+        ("GET", "reports"),
+        ("GET", "reports/live"),
+        ("GET", "reports/invalid"),
+        ("GET", "experiences/invalid/report-metrics"),
+        ("GET", "feedback/invalid"),
+        ("POST", "experiences"),
+        ("POST", "experiences/invalid/edit"),
+        ("POST", "experiences/invalid/lifecycle"),
+        ("POST", "experiences/invalid/permanent-delete"),
+        ("POST", "experiences/invalid/pins"),
+        ("POST", "reports/invalid/complete"),
+        ("POST", "reports/invalid/corrections"),
+        ("POST", "reports/invalid/interpretations"),
+        ("POST", "feedback/invalid/triage"),
+    ];
+    for (method, route) in routes {
+        let path = format!("/api/workspaces/main/{route}");
+        let response = if method == "GET" {
+            get(
+                address,
+                &path,
+                &format!("{address}\r\n{}", binding.trim_end()),
+            )
+        } else {
+            mutation_response_with_binding(address, method, &path, serde_json::json!({}), &binding)
+        };
+        assert!(
+            response.starts_with("HTTP/1.1 409"),
+            "{method} {path}: {response}"
+        );
+        assert!(response.contains("workspace_changed"), "{response}");
+    }
+    assert_eq!(workspace.export().unwrap(), original_before);
+    assert_eq!(replacement.export().unwrap(), replacement_before);
+    // A mismatch wins even when the replacement cannot be opened: no core recovery or reads occur.
+    std::fs::rename(
+        root.path().join("replacement"),
+        root.path().join("moved-replacement"),
+    )
+    .unwrap();
+    let response = get(
+        address,
+        "/api/workspaces/main/context",
+        &format!("{address}\r\n{}", binding.trim_end()),
+    );
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(response.contains("workspace_changed"));
 
     let response = get(address, "/api/workspaces", "unrelated.example");
     assert!(response.starts_with("HTTP/1.1 403"), "{response}");
