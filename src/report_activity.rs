@@ -194,7 +194,10 @@ impl Workspace {
             report
                 .activity
                 .retain(|e| e.sequence <= historical_sequence);
-            if report.activity.len() == 1 {
+            report
+                .interpretations
+                .retain(|i| i.activity_sequence <= historical_sequence);
+            if report.status == ReportStatus::Pending {
                 report.completion = None;
             }
             history.push((observed_sequence, report));

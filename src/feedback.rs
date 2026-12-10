@@ -26,7 +26,7 @@ pub enum FeedbackCategory {
     BundleError,
 }
 
-/// Contextual usefulness of applying an Experience; never a universal confidence score.
+/// Diagnostic usefulness in context; submitting Feedback does not declare an application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedbackOutcome {
@@ -191,7 +191,7 @@ pub struct FeedbackOverview {
 /// Fixed-size retrieval metadata; full observations remain addressable separately.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedbackSummary {
-    /// Total contextual applications reported.
+    /// Total diagnostic observations, independent of Agent Report application totals.
     pub total: u64,
     /// Outcome counts used as explicit contextual ranking inputs.
     pub usage: UsageInputs,

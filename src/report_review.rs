@@ -101,6 +101,7 @@ impl Workspace {
                         io::Error::new(io::ErrorKind::NotFound, "Agent Report not found")
                     })?;
                 report.interpretations.push(ReportInterpretation {
+                    activity_sequence: session.next_report_activity_sequence()?,
                     reviewer: draft.reviewer.clone(),
                     interpretation: draft.interpretation.clone(),
                     recorded_at: crate::system_time()?.max(report.started_at),
@@ -139,14 +140,24 @@ pub(crate) fn validate_report_declarations(report: &AgentReport) -> io::Result<(
             ));
         }
     }
+    let mut previous_sequence = 0;
     for interpretation in &report.interpretations {
         validate_interpretation(&ReportInterpretationDraft {
             reviewer: interpretation.reviewer.clone(),
             interpretation: interpretation.interpretation.clone(),
         })?;
-        if interpretation.recorded_at < report.started_at {
-            return Err(invalid("interpretation predates application"));
+        if interpretation.activity_sequence <= previous_sequence
+            || interpretation.recorded_at < report.started_at
+            || !report.activity.iter().any(|event| {
+                event.sequence == interpretation.activity_sequence
+                    && event.previous_status == Some(event.status)
+            })
+        {
+            return Err(invalid(
+                "interpretation has invalid time or declaration event",
+            ));
         }
+        previous_sequence = interpretation.activity_sequence;
     }
     Ok(())
 }

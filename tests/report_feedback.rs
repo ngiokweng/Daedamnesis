@@ -119,6 +119,58 @@ fn failure_requires_feedback_and_retries_preserve_one_application_and_one_diagno
 }
 
 #[test]
+fn pending_review_history_does_not_expose_later_failure_or_interpretations() {
+    let disk = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(disk.path()).unwrap();
+    let (_, report) = application(&workspace);
+    let start_cursor = workspace
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap()
+        .activity_cursor;
+    workspace
+        .interpret_report(
+            "pending-review",
+            report.id,
+            ReportInterpretationDraft {
+                reviewer: "Analyst".into(),
+                interpretation: "Still investigating".into(),
+            },
+        )
+        .unwrap();
+    let review_cursor = workspace
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap()
+        .activity_cursor;
+    workspace
+        .complete_failed_report("failure", report.id, failure())
+        .unwrap();
+    let frozen = workspace
+        .poll_reports(ReportQuery::default(), Some(review_cursor))
+        .unwrap();
+    assert_eq!(frozen.page.items[0].status, ReportStatus::Pending);
+    assert!(frozen.page.items[0].completion.is_none());
+    assert_eq!(frozen.page.items[0].interpretations.len(), 1);
+    assert!(
+        workspace
+            .poll_reports(ReportQuery::default(), Some(start_cursor))
+            .unwrap()
+            .page
+            .items[0]
+            .interpretations
+            .is_empty()
+    );
+    assert_eq!(
+        workspace
+            .read_report(report.id)
+            .unwrap()
+            .unwrap()
+            .report
+            .status,
+        ReportStatus::Failure
+    );
+}
+
+#[test]
 fn independent_review_and_standalone_omission_keep_agent_claim_and_archive_graph_intact() {
     let disk = tempfile::tempdir().unwrap();
     let workspace = Workspace::initialize(disk.path()).unwrap();
@@ -127,6 +179,10 @@ fn independent_review_and_standalone_omission_keep_agent_claim_and_archive_graph
         .complete_failed_report("failed", report.id, failure())
         .unwrap()
         .value;
+    let cursor = workspace
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap()
+        .activity_cursor;
     let feedback_id = completed.completion.as_ref().unwrap().feedback_id.unwrap();
     let interpretation = ReportInterpretationDraft {
         reviewer: "Human analyst".into(),
@@ -136,6 +192,11 @@ fn independent_review_and_standalone_omission_keep_agent_claim_and_archive_graph
         .interpret_report("review", report.id, interpretation.clone())
         .unwrap()
         .value;
+    let frozen = workspace
+        .poll_reports(ReportQuery::default(), Some(cursor))
+        .unwrap();
+    assert!(frozen.page.items[0].interpretations.is_empty());
+    assert_eq!(frozen.new_activity, 1);
     assert_eq!(reviewed.start, completed.start);
     assert_eq!(reviewed.completion, completed.completion);
     assert_eq!(reviewed.interpretations.len(), 1);
@@ -371,6 +432,94 @@ fn delayed_failure_uses_selected_pins_and_rejects_a_real_but_different_trace() {
             usage: 3,
             failure: 2,
             pending: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_feedback_publication_blocks_readers_then_recovers_one_failure_and_diagnosis() {
+    use std::process::Command;
+    struct Denied {
+        path: std::path::PathBuf,
+        principal: String,
+    }
+    impl Drop for Denied {
+        fn drop(&mut self) {
+            let result = Command::new("icacls.exe")
+                .arg(&self.path)
+                .arg("/remove:d")
+                .arg(&self.principal)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "restore disposable ACL: {result:?}"
+            );
+        }
+    }
+    let disk = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(disk.path()).unwrap();
+    let (experience, report) = application(&workspace);
+    std::fs::create_dir_all(disk.path().join("feedback/records")).unwrap();
+    let who = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(who.status.success());
+    let text = String::from_utf8(who.stdout).unwrap();
+    let sid = text
+        .trim()
+        .split(',')
+        .next_back()
+        .unwrap()
+        .trim_matches('"');
+    assert!(sid.starts_with("S-1-"));
+    let path = disk.path().join("feedback/records").canonicalize().unwrap();
+    assert!(path.starts_with(disk.path().canonicalize().unwrap()));
+    let denied = Denied {
+        path,
+        principal: format!("*{sid}"),
+    };
+    let result = Command::new("icacls.exe")
+        .arg(&denied.path)
+        .arg("/deny")
+        .arg(format!("{}:(WD)", denied.principal))
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        workspace
+            .complete_failed_report("uncertain-failure", report.id, failure())
+            .is_err()
+    );
+    assert!(workspace.read_report(report.id).is_err());
+    assert!(workspace.read_report_metrics(experience.id).is_err());
+    assert!(Workspace::open(disk.path()).is_err());
+    drop(denied);
+    let workspace = Workspace::open(disk.path()).unwrap();
+    let detail = workspace.read_report(report.id).unwrap().unwrap();
+    assert_eq!(detail.report.status, ReportStatus::Failure);
+    assert_eq!(detail.linked_feedback.len(), 1);
+    assert_eq!(
+        detail.report.completion.as_ref().unwrap().feedback_id,
+        Some(detail.linked_feedback[0].feedback.id)
+    );
+    let retry = workspace
+        .complete_failed_report("uncertain-failure", report.id, failure())
+        .unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.value, detail.report);
+    assert_eq!(workspace.feedback_summary(experience.id).unwrap().total, 1);
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap(),
+        ReportMetrics {
+            usage: 1,
+            failure: 1,
             ..Default::default()
         }
     );

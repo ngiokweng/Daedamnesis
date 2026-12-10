@@ -78,7 +78,7 @@ impl Command {
                     })?,
             )),
             _ => Err(CliError::invalid(
-                "expected report start|complete|list (JSON stdin), report read REPORT_ID, or report selection|metrics EXPERIENCE_ID",
+                "expected report start|complete|interpret|list (JSON stdin), report read REPORT_ID, or report selection|metrics EXPERIENCE_ID",
             )),
         }
     }

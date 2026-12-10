@@ -164,6 +164,8 @@ pub struct FailureFeedbackDraft {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportInterpretation {
+    /// Declaration event anchoring this assessment in historical report pages.
+    pub activity_sequence: u64,
     /// Reviewer declaration, rather than authenticated identity.
     pub reviewer: String,
     /// Human reading of the evidence, preserved separately from the Agent's claim.
@@ -189,7 +191,7 @@ pub struct ReportMetrics {
     pub usage: u64,
     /// Effective Success declarations.
     pub success: u64,
-    /// Effective Failure declarations; supported by the subsequent linked-Feedback workflow.
+    /// Effective Failure declarations with linked diagnostic Feedback.
     pub failure: u64,
     /// Starts awaiting an explicit completion, with no timeout.
     pub pending: u64,
@@ -411,7 +413,7 @@ impl WorkspaceSession {
             .ok_or_else(|| io::Error::other("report activity sequence exhausted"))
     }
 
-    // One prepared decision lets future linked Feedback compose with the report under this lock.
+    // One prepared decision keeps linked diagnostics and declaration under this lock.
     pub(crate) fn prepare_report_change(
         &self,
         mut report: AgentReport,
