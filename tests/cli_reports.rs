@@ -110,8 +110,8 @@ fn failed_application_and_independent_review_replay_through_real_processes() {
         &["report", "metrics", &experience.id.to_string()],
         None,
     ));
-    assert_eq!(metrics["result"]["usage"], 1);
-    assert_eq!(metrics["result"]["failure"], 1);
+    assert_eq!(metrics["result"]["lifetime"]["usage"], 1);
+    assert_eq!(metrics["result"]["lifetime"]["failure"], 1);
     let correction = json!({"request_id":"correct", "report_id":report.id, "agent":"agent", "reason":"Independent reproduction succeeded", "outcome":"success"});
     let corrected = run(disk.path(), &["report", "correct"], Some(&correction));
     assert!(corrected.status.success(), "{}", body(&corrected));
@@ -232,6 +232,44 @@ fn report_start_works_without_host_and_replays_across_processes_with_workspace_i
         &["report", "metrics", &experience.id.to_string()],
         None,
     );
-    assert_eq!(body(&metrics)["result"]["usage"], 1);
-    assert_eq!(body(&metrics)["result"]["success"], 1);
+    assert_eq!(body(&metrics)["result"]["lifetime"]["usage"], 1);
+    assert_eq!(body(&metrics)["result"]["lifetime"]["success"], 1);
+    assert_eq!(
+        body(&metrics)["result"]["current_group"],
+        body(&metrics)["result"]["lifetime"]
+    );
+    let updated = workspace
+        .update_content(
+            experience.id,
+            "A different import method".into(),
+            ContentChange::MeaningfulRevision(RevisionContext {
+                reason: "Method changed".into(),
+                summary: "New import method".into(),
+                triggering_feedback: None,
+            }),
+        )
+        .unwrap();
+    let metrics = body(&run(
+        local.path(),
+        &["report", "metrics", &experience.id.to_string()],
+        None,
+    ));
+    assert_eq!(
+        metrics["result"]["statistics_group"],
+        json!(updated.statistics_group)
+    );
+    assert_eq!(metrics["result"]["lifetime"]["success"], 1);
+    assert_eq!(metrics["result"]["current_group"]["usage"], 0);
+    for (group, total) in [
+        (experience.statistics_group, 1),
+        (updated.statistics_group, 0),
+    ] {
+        let page = run(
+            local.path(),
+            &["report", "list"],
+            Some(&json!({"experience_id":experience.id,"statistics_group":group})),
+        );
+        assert!(page.status.success(), "{}", body(&page));
+        assert_eq!(body(&page)["result"]["total"], total);
+    }
 }

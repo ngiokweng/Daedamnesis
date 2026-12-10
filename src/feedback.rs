@@ -5,8 +5,7 @@ use std::{fs, io, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BundleReference, ExperienceId, FeedbackId, RetrievalTrace, RetrievalTraceId, UsageInputs,
-    WorkspaceSession,
+    BundleReference, ExperienceId, FeedbackId, RetrievalTrace, RetrievalTraceId, WorkspaceSession,
 };
 
 /// Maximum compact observations included per Experience in lookup or retrieval.
@@ -188,13 +187,22 @@ pub struct FeedbackOverview {
     pub triaged_category: Option<FeedbackCategory>,
 }
 
+/// Diagnostic submission tallies, independent of application and ranking evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackOutcomeCounts {
+    /// Helpful diagnostic observations, without implying an application.
+    pub helpful: u64,
+    /// Negative diagnostic observations requiring review.
+    pub unhelpful: u64,
+}
+
 /// Fixed-size retrieval metadata; full observations remain addressable separately.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedbackSummary {
     /// Total diagnostic observations, independent of Agent Report application totals.
     pub total: u64,
-    /// Outcome counts used as explicit contextual ranking inputs.
-    pub usage: UsageInputs,
+    /// Diagnostic outcome counts; these do not contribute usage or ranking evidence.
+    pub usage: FeedbackOutcomeCounts,
     /// Number of negative reports requiring maintenance review.
     pub maintenance_events: u64,
     /// At most five most recently submitted reports, newest first.
@@ -420,10 +428,6 @@ impl WorkspaceSession {
             ));
         }
         self.cached_feedback_summary(id)
-    }
-
-    pub(crate) fn usage_inputs(&self, id: ExperienceId) -> io::Result<UsageInputs> {
-        Ok(self.cached_feedback_summary(id)?.usage)
     }
 
     fn cached_feedback_summary(&self, id: ExperienceId) -> io::Result<FeedbackSummary> {
