@@ -149,6 +149,14 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
             .starts_with("HTTP/1.1 400")
     );
     assert_eq!(registry.list().unwrap().current.as_deref(), Some("alpha"));
+    let (header, live) = get(
+        address,
+        "/api/workspaces/alpha/reports/live?agent=agent-one&page_size=1",
+    );
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}");
+    assert_eq!(live["result"]["page"]["total"], 1);
+    assert_eq!(live["result"]["new_activity"], 0);
+    let cursor = live["result"]["activity_cursor"].as_u64().unwrap();
     let finish = json!({"request_id":"http-completion","outcome":"inconclusive"});
     let route = format!("/api/workspaces/alpha/reports/{id}/complete");
     let (header, completed) = complete(address, &route, &finish);
@@ -170,6 +178,16 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
         complete(address, &route.replace("/alpha/", "/beta/"), &finish)
             .0
             .starts_with("HTTP/1.1 404")
+    );
+    let (_, frozen) = get(
+        address,
+        &format!("/api/workspaces/alpha/reports/live?cursor={cursor}&status=pending"),
+    );
+    assert_eq!(frozen["result"]["new_activity"], 1);
+    assert_eq!(frozen["result"]["page"]["items"][0]["status"], "pending");
+    assert_eq!(
+        get(address, "/api/workspaces/beta/reports/live").1["result"]["page"]["total"],
+        0
     );
     let (_, metrics) = get(
         address,
