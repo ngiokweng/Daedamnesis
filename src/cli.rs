@@ -2,6 +2,7 @@
 
 mod applicability;
 mod conflict;
+mod deletion;
 mod feedback;
 mod historical;
 mod interchange;
@@ -52,6 +53,7 @@ enum Operation {
     DeclareConflict(conflict::Declaration),
     UpdateContent(ContentUpdateInput),
     SetBundlePins(pins::Input),
+    DeleteExperience(deletion::Input),
     Report(reports::Command),
 }
 
@@ -205,6 +207,9 @@ impl Request {
             (Some("init"), 1) => Operation::Initialize,
             (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
+            (Some("delete-experience"), 1) => {
+                Operation::DeleteExperience(deletion::Input::parse()?)
+            }
             (Some("open"), 1) => Operation::Open,
             (Some("declare-conflict"), 1) => {
                 Operation::DeclareConflict(conflict::Declaration::parse()?)
@@ -247,7 +252,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export, import, workspace or skill; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, delete-experience, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export, import, workspace or skill; use --help for command details",
                 ));
             }
         };
@@ -322,6 +327,7 @@ impl Request {
             Operation::Report(command) => command.execute(&workspace),
             Operation::FullRead(input) => input.execute(&workspace),
             Operation::SetBundlePins(input) => input.execute(&workspace),
+            Operation::DeleteExperience(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
             Operation::DeclareConflict(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
@@ -460,6 +466,7 @@ fn help() -> Value {
     interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
     pins::extend_help(&mut help);
+    deletion::extend_help(&mut help);
     conflict::extend_help(&mut help);
     skills::extend_help(&mut help);
     workspaces::extend_help(&mut help);
@@ -495,6 +502,7 @@ Knowledge:
   snapshot                     Inspect a retained snapshot from JSON
   recover-snapshot             Restore a retained snapshot from JSON
   declare-conflict             Record a disagreement between Experiences from JSON
+  delete-experience            Permanently delete only unreferenced knowledge from JSON
 
 Agent Reports:
   report selection ID          Read current exact application content identity

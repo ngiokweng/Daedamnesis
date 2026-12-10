@@ -1,0 +1,9 @@
+.permanent-delete { border-block-start: 1px solid var(--line); margin-block-start: 1.5rem; }
+.permanent-delete > p { font-size: .85rem; color: var(--muted); }
+.permanent-delete dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--control-line); border-radius: 8px; padding: 1.5rem; inline-size: min(34rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; }
+.permanent-delete dialog form { display: inline; margin-inline-end: .5rem; }
+.permanent-delete dialog button { min-block-size: 44px; margin-block-end: .75rem; }
+.permanent-delete dialog li { overflow-wrap: anywhere; }
+.permanent-delete dialog:modal { overscroll-behavior: contain; }
+.permanent-delete dialog::backdrop { background: #0008; overflow: hidden; overscroll-behavior: contain; }
+.permanent-delete dialog h1 { font-size: 1.25rem; }
