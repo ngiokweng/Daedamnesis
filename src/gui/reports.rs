@@ -19,6 +19,10 @@ pub(super) fn routes() -> Router<Arc<WorkspaceRegistry>> {
             post(complete),
         )
         .route(
+            "/api/workspaces/{name}/reports/{id}/corrections",
+            post(correct),
+        )
+        .route(
             "/api/workspaces/{name}/experiences/{id}/report-metrics",
             get(metrics),
         )
@@ -30,6 +34,56 @@ struct CompletionInput {
     request_id: String,
     outcome: ReportOutcome,
     feedback: Option<crate::FailureFeedbackDraft>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorrectionInput {
+    request_id: String,
+    agent: String,
+    reason: String,
+    outcome: ReportOutcome,
+    feedback: Option<crate::FailureFeedbackDraft>,
+}
+
+async fn correct(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path((name, id)): Path<(String, String)>,
+    input: Result<Json<CorrectionInput>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let context = match registry.open(&name) {
+        Ok(c) => c,
+        Err(e) => return registry_error(e),
+    };
+    let result = (|| {
+        let id = ReportId::parse_str(&id).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity")
+        })?;
+        let Json(input) =
+            input.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))?;
+        Workspace::open(&context.path)?.correct_report(
+            &input.request_id,
+            id,
+            crate::ReportCorrectionDraft {
+                agent: input.agent,
+                reason: input.reason,
+                outcome: input.outcome,
+                feedback: input.feedback,
+            },
+        )
+    })();
+    match result {
+        Ok(result) => {
+            Json(json!({"ok":true,"workspace":context.path,"result":result})).into_response()
+        }
+        Err(e) => knowledge_error(&context.path, e),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DetailQuery {
+    cursor: Option<u64>,
 }
 
 async fn complete(
@@ -112,6 +166,7 @@ async fn list(
 async fn detail(
     State(registry): State<Arc<WorkspaceRegistry>>,
     Path((name, id)): Path<(String, String)>,
+    query: Result<Query<DetailQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let context = match registry.open(&name) {
         Ok(c) => c,
@@ -119,7 +174,11 @@ async fn detail(
     };
     let result = ReportId::parse_str(&id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity"))
-        .and_then(|id| Workspace::open(&context.path)?.read_report(id))
+        .and_then(|id| {
+            let Query(query) =
+                query.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))?;
+            Workspace::open(&context.path)?.read_report_at_cursor(id, query.cursor)
+        })
         .and_then(|r| {
             r.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))
         });

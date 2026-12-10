@@ -112,6 +112,42 @@ fn failed_application_and_independent_review_replay_through_real_processes() {
     ));
     assert_eq!(metrics["result"]["usage"], 1);
     assert_eq!(metrics["result"]["failure"], 1);
+    let correction = json!({"request_id":"correct", "report_id":report.id, "agent":"agent", "reason":"Independent reproduction succeeded", "outcome":"success"});
+    let corrected = run(disk.path(), &["report", "correct"], Some(&correction));
+    assert!(corrected.status.success(), "{}", body(&corrected));
+    assert_eq!(body(&corrected)["result"]["report"]["status"], "success");
+    assert_eq!(
+        body(&corrected)["result"]["report"]["completion"]["outcome"],
+        "failure"
+    );
+    assert_eq!(
+        body(&run(disk.path(), &["report", "correct"], Some(&correction)))["result"]["replayed"],
+        true
+    );
+    let mut changed = correction.clone();
+    changed["reason"] = json!("Different reason");
+    assert!(
+        !run(disk.path(), &["report", "correct"], Some(&changed))
+            .status
+            .success()
+    );
+    let mut failure_correction = input.clone();
+    failure_correction["request_id"] = json!("correct-failure");
+    failure_correction["agent"] = json!("agent");
+    failure_correction["reason"] = json!("Reproduction failed again");
+    let failed = run(
+        disk.path(),
+        &["report", "correct"],
+        Some(&failure_correction),
+    );
+    assert!(failed.status.success(), "{}", body(&failed));
+    assert_eq!(
+        body(&failed)["result"]["report"]["corrections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]

@@ -273,4 +273,55 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
             .len(),
         1
     );
+    let original_cursor =
+        get(address, "/api/workspaces/alpha/reports/live").1["result"]["activity_cursor"]
+            .as_u64()
+            .unwrap();
+    let correction = json!({"request_id":"http-correct","agent":"agent-one","reason":"Reproduction succeeded","outcome":"success"});
+    let correction_route = format!("/api/workspaces/alpha/reports/{}/corrections", failed.id);
+    let (header, corrected) = complete(address, &correction_route, &correction);
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}: {corrected}");
+    assert_eq!(corrected["result"]["value"]["status"], "success");
+    assert_eq!(
+        corrected["result"]["value"]["completion"]["outcome"],
+        "failure"
+    );
+    assert_eq!(
+        complete(address, &correction_route, &correction).1["result"]["replayed"],
+        true
+    );
+    assert!(
+        complete(
+            address,
+            &correction_route.replace("/alpha/", "/beta/"),
+            &correction
+        )
+        .0
+        .starts_with("HTTP/1.1 404")
+    );
+    let historical_route = format!(
+        "/api/workspaces/alpha/reports/{}?cursor={original_cursor}",
+        failed.id
+    );
+    let historical = get(address, &historical_route).1;
+    assert_eq!(historical["result"]["report"]["status"], "failure");
+    assert!(
+        historical["result"]["report"]["corrections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let mut failure_correction = request.clone();
+    failure_correction["request_id"] = json!("http-correct-failure");
+    failure_correction["agent"] = json!("agent-one");
+    failure_correction["reason"] = json!("A second reproduction failed");
+    let (header, corrected) = complete(address, &correction_route, &failure_correction);
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}: {corrected}");
+    assert_eq!(
+        get(address, &historical_route).1["result"]["linked_feedback"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
