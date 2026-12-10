@@ -40,7 +40,9 @@ export function ExperienceEditor({ workspace, current, onSaved, onCancel }: {
   const request = useRef<{ serialized: string; requestId: string } | undefined>(undefined);
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => { if (error) errorSummary.current?.focus(); }, [error]);
-  const parsedConditions = conditions.split('\n').map(value => value.trim()).filter(Boolean);
+  const parsedConditions = original && conditions === original.applicability.conditions.join('\n')
+    ? original.applicability.conditions
+    : conditions.split('\n').filter(value => value.trim());
   const facetChanged = !!original && Object.keys(facets).some(key => (original.applicability.facets[key] ?? null) !== (selectedFacets[key] ?? null));
   const textChanged = !!original && (content !== original.content || JSON.stringify(parsedConditions) !== JSON.stringify(original.applicability.conditions));
   const meaningful = facetChanged || classification === 'meaningful_revision';

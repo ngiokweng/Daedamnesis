@@ -68,3 +68,30 @@ test('reviewed admission, safe Markdown preview and edits preserve form and revi
   expect(persisted.bundle_references).toEqual([reference]);
   expect(persisted.revisions[0].context.reason).toBe('Method now follows callers');
 });
+
+test('title-only edits preserve exact conditions and stale rejection retains the unsaved form', async ({ page, host }) => {
+  const args = ['--workspace', join(host.root, 'alpha')];
+  const admitted = host.cliInput([...args, 'admit'], {
+    title: 'Reviewed method', content: 'Inspect imports.', applicability: { facets: {}, conditions: ['  Symbols available  '] }, tags: [], review: 'human',
+  }).result.experience;
+  await page.goto(`${host.url}workspace?workspace=alpha`);
+  await page.getByRole('button', { name: 'Reviewed method', exact: true }).click();
+  const detail = page.getByRole('complementary', { name: 'Experience details' });
+  await detail.getByRole('button', { name: 'Edit Experience', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Edit Experience' });
+  await form.getByLabel('Title (required)').fill('Title correction');
+  await form.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(detail.getByRole('heading', { name: 'Title correction', level: 2 })).toBeAttached();
+  const current = host.cli(...args, 'read', admitted.id).result;
+  expect(current.experience.applicability.conditions).toEqual(['  Symbols available  ']);
+  expect(current.experience.revisions).toEqual([]);
+  await detail.getByRole('button', { name: 'Edit Experience', exact: true }).click();
+  await form.getByLabel('Title (required)').fill('Unsaved stale title');
+  host.cliInput([...args, 'update-content'], { request_id: 'external-correction', experience_id: admitted.id, expected_state: current.state_token, content: 'Inspect the imports.', change: 'textual_correction' });
+  await form.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(form.getByRole('alert')).toContainText('state changed');
+  await page.getByRole('button', { name: /Graphite/ }).click();
+  await expect(form.getByLabel('Title (required)')).toHaveValue('Unsaved stale title');
+  expect(host.cli(...args, 'read', admitted.id).result.experience.content).toBe('Inspect the imports.');
+  expect(host.cli(...args, 'read', admitted.id).result.experience.title).toBe('Title correction');
+});
