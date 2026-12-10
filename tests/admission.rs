@@ -15,6 +15,7 @@ fn initializes_and_reopens_a_local_workspace() {
 
 fn draft() -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: "Compare the executable's imports with the build manifest.".into(),
         applicability: Applicability {
             facets: CoreFacets {

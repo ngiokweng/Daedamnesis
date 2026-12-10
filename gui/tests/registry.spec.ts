@@ -27,7 +27,7 @@ test('initialize opens in one window and retains form state across both themes',
 
 test('unregister retains knowledge and CLI path, and existing registration rejects invalid directories', async ({ page, context, host }) => {
   const admitted = host.cliInput(['--workspace', join(host.root, 'alpha'), 'admit'], {
-    request_id: 'registry-preservation', content: 'Retain the actual admitted method.',
+    request_id: 'registry-preservation', title: 'Retained method', content: 'Retain the actual admitted method.',
     applicability: { facets: {}, conditions: [] }, tags: [], review: 'human',
   }).result.experience;
   const other = await context.newPage();

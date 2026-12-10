@@ -42,7 +42,7 @@ fn fixture() -> (tempfile::TempDir, String) {
         local.path(),
         &["admit"],
         json!({
-            "content": "Inspect imports through the symbol table.",
+            "title": "Import inspection", "content": "Inspect imports through the symbol table.",
             "applicability": {"facets": {}, "conditions": []}, "tags": ["imports"], "review": "human"
         }),
     ));
@@ -208,7 +208,7 @@ fn reviewed_distinct_split_has_source_provenance_and_concurrent_retries_create_o
     let feedback = diagnosed(local.path(), &id);
     let before = success(run(local.path(), &["read", &id], Value::Null));
     let input = json!({"request_id": "split/1", "source_experience_id": id,
-        "expected_state": before["state_token"], "content": "Recover relocation targets in stripped images.",
+        "expected_state": before["state_token"], "title": "Import inspection", "content": "Recover relocation targets in stripped images.",
         "applicability": {"facets": {"format": "elf"}, "conditions": []}, "tags": ["relocations"],
         "review": {"trusted_automation": {"pipeline": "reviewed-relocations"}},
         "distinct_knowledge": "Relocation recovery works without the source method's symbol names",
@@ -354,7 +354,7 @@ fn invalid_narrowing_evidence_and_broadening_leave_current_state_and_retrieval_i
     let unrelated = success(run(
         local.path(),
         &["admit"],
-        json!({"content": "Separate knowledge", "applicability": {"facets": {}, "conditions": []}, "tags": [], "review": "human"}),
+        json!({"title": "Import inspection", "content": "Separate knowledge", "applicability": {"facets": {}, "conditions": []}, "tags": [], "review": "human"}),
     ));
     let unrelated_feedback = diagnosed(
         local.path(),
@@ -432,7 +432,7 @@ fn unreviewed_copied_and_undiagnosed_splits_admit_nothing_before_valid_content_d
     let feedback = diagnosed(local.path(), &id);
     let before = success(run(local.path(), &["read", &id], Value::Null));
     let input = json!({"request_id": "split-after-rejection", "source_experience_id": id,
-        "expected_state": before["state_token"], "content": "Recover stripped relocations.",
+        "expected_state": before["state_token"], "title": "Import inspection", "content": "Recover stripped relocations.",
         "applicability": {"facets": {}, "conditions": []}, "tags": ["relocations"], "review": "human",
         "distinct_knowledge": "Recover relocation targets without symbol lookup", "context": context(&feedback)});
     for (field, value) in [
@@ -445,6 +445,7 @@ fn unreviewed_copied_and_undiagnosed_splits_admit_nothing_before_valid_content_d
             json!("Inspect  imports\nthrough the symbol table."),
         ),
         ("content", json!(" ")),
+        ("title", json!(" \t")),
         ("tags", json!(["bad tag"])),
         ("request_id", json!(" ")),
         ("unexpected", json!(true)),

@@ -45,6 +45,7 @@ fn reads_existing_reviewed_experience_without_reinitialization_losing_records() 
     let admitted = workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Compare imports with the build manifest.".into(),
                 applicability: Applicability::default(),
                 tags: vec!["build-provenance".into()],
@@ -343,7 +344,7 @@ fn admits_reviewed_extraction_without_bundles_and_reads_it_in_another_process() 
 fn extraction_draft() -> Value {
     serde_json::json!({
         "experience": {
-            "content": "## Problem or observation\nLocate uses of a statically imported API in a PE binary.\n\n## Conclusion or method\nFind the API's import entry, follow its code references, and inspect any intervening wrappers before interpreting the calling code.\n\n## Limitations\nDynamically resolved APIs and obfuscated dispatch require additional analysis.",
+            "title": "Import inspection", "content": "## Problem or observation\nLocate uses of a statically imported API in a PE binary.\n\n## Conclusion or method\nFind the API's import entry, follow its code references, and inspect any intervening wrappers before interpreting the calling code.\n\n## Limitations\nDynamically resolved APIs and obfuscated dispatch require additional analysis.",
             "applicability": {
                 "facets": {
                     "domain": "executable",
@@ -375,7 +376,7 @@ fn admission_command(workspace: &Path) -> std::process::Child {
 
 fn submission() -> Value {
     serde_json::json!({
-        "content": "Inspect the import table.",
+        "title": "Import inspection", "content": "Inspect the import table.",
         "applicability": {"facets": {}, "conditions": []},
         "tags": ["imports"],
         "review": "human"
@@ -453,9 +454,13 @@ fn rejects_invalid_admissions_without_publishing_experiences() {
     let mut missing = submission();
     missing.as_object_mut().unwrap().remove("review");
     cases.push(missing.to_string());
+    let mut missing_title = submission();
+    missing_title.as_object_mut().unwrap().remove("title");
+    cases.push(missing_title.to_string());
     for (field, value) in [
         ("tags", serde_json::json!(["../invalid"])),
         ("content", serde_json::json!(" \n\t")),
+        ("title", serde_json::json!(" \n\t")),
         ("unexpected", serde_json::json!(true)),
     ] {
         let mut input = submission();

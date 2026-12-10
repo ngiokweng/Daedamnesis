@@ -238,6 +238,7 @@ fn guarded_deletion_preserves_current_history_feedback_and_trace_references() {
         let experience = workspace
             .admit(
                 ExperienceDraft {
+                    title: "Import inspection".into(),
                     content: "Inspect the import table".into(),
                     applicability: Applicability::default(),
                     tags: vec![],

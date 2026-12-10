@@ -56,7 +56,7 @@ fn workspace() -> tempfile::TempDir {
 
 fn draft(method: &str) -> Value {
     json!({
-        "content": format!("## Problem or observation\nTrace a PE import call.\n\n## Conclusion or method\n{method}\n\n## Limitations\nRequires an available import table; dynamically resolved APIs need separate analysis."),
+        "title": "Import inspection", "content": format!("## Problem or observation\nTrace a PE import call.\n\n## Conclusion or method\n{method}\n\n## Limitations\nRequires an available import table; dynamically resolved APIs need separate analysis."),
         "applicability": {
             "facets": {"platform": "windows", "format": "pe", "stage": "static_analysis"},
             "conditions": ["import_table_present"]

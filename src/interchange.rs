@@ -343,6 +343,14 @@ impl Graph<'_> {
 
     fn experience(&self, experience: &Experience) -> io::Result<()> {
         require(
+            !experience.title.trim().is_empty(),
+            "Experience title must not be blank",
+        )?;
+        require(
+            experience.created_at > 0 && experience.updated_at >= experience.created_at,
+            "invalid Experience system timestamps",
+        )?;
+        require(
             self.experiences.contains_key(&experience.id),
             "missing Experience",
         )?;
@@ -382,6 +390,10 @@ impl Graph<'_> {
         }
         let mut snapshots = BTreeSet::new();
         for snapshot in &experience.stable_snapshots {
+            require(
+                !snapshot.title.trim().is_empty(),
+                "snapshot title must not be blank",
+            )?;
             require(snapshots.insert(snapshot.revision_id), "duplicate snapshot")?;
             let revision = revisions
                 .get(&snapshot.revision_id)

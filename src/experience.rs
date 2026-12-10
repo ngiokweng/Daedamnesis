@@ -140,6 +140,8 @@ pub struct Applicability {
 /// Proposed content and classification for a new Experience.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExperienceDraft {
+    /// Recognizable nonblank title supplied by the author.
+    pub title: String,
     /// Method or conclusion from the originating analysis.
     pub content: String,
     /// Conditions where the method or conclusion applies.
@@ -151,6 +153,12 @@ pub struct ExperienceDraft {
 /// Current record of an admitted Experience.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Experience {
+    /// Recognizable title for management and selection.
+    pub title: String,
+    /// System admission time as Unix milliseconds.
+    pub created_at: u64,
+    /// System time of the latest actual Experience change as Unix milliseconds.
+    pub updated_at: u64,
     /// Identity assigned at admission and retained across changes.
     pub id: ExperienceId,
     /// Current method or conclusion.

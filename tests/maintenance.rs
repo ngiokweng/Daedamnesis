@@ -2,6 +2,7 @@ use daedamnesis::*;
 
 fn draft(content: &str) -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: content.into(),
         applicability: Applicability::default(),
         tags: vec![],

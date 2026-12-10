@@ -2,6 +2,7 @@ use daedamnesis::*;
 
 fn draft() -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: "Inspect imports.".into(),
         applicability: Applicability::default(),
         tags: vec![],
@@ -22,6 +23,11 @@ fn rejects_prior_state(workspace: &Workspace, previous: CurrentExperience) -> Cu
         .unwrap()
         .unwrap();
     assert_ne!(previous.state_token, current.state_token);
+    assert_eq!(
+        previous.experience.created_at,
+        current.experience.created_at
+    );
+    assert!(current.experience.updated_at > previous.experience.updated_at);
     let rejected = workspace
         .update_content_identified(
             &format!("after-{}", uuid::Uuid::new_v4()),
@@ -153,6 +159,11 @@ fn tokens_are_local_to_each_import_destination_and_identical_imports_preserve_lo
         )
         .unwrap();
     let exported = destination_workspace.export().unwrap();
+    assert_eq!(
+        result.value.experience.created_at,
+        imported.experience.created_at
+    );
+    assert!(result.value.experience.updated_at > imported.experience.updated_at);
     destination_workspace.import(&exported).unwrap();
     let replay = destination_workspace
         .update_content_identified(

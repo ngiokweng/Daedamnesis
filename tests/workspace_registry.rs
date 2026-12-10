@@ -77,6 +77,7 @@ fn gui_unregister_preserves_cli_path_and_retained_data_even_after_name_reuse() {
     let experience = workspace
         .admit(
             ExperienceDraft {
+                title: "Retained evidence".into(),
                 content: "Retain this evidence".into(),
                 applicability: Applicability::default(),
                 tags: vec![],

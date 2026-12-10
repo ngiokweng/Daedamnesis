@@ -11,6 +11,7 @@ fn admit(
     workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the import table.".into(),
                 applicability: Applicability {
                     facets: CoreFacets {
