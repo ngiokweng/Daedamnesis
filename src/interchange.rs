@@ -138,7 +138,11 @@ impl WorkspaceSession {
         let current = self.archive()?;
         let mut snapshots = current.application_snapshots;
         let mut snapshot_ids = BTreeMap::new();
-        for snapshot in incoming.application_snapshots {
+        // Validate raw incoming identities before evidence sharing can discard a UUID. Equal
+        // duplicate records retain the ordinary merge contract; conflicting evidence must reject.
+        for snapshot in merge(Vec::new(), incoming.application_snapshots, |s| {
+            s.id.to_string()
+        })? {
             let incoming_id = snapshot.id;
             // Existing destination references (including older duplicate evidence) must stay
             // stable on reimport; the same UUID with altered evidence is still a collision.
@@ -161,7 +165,11 @@ impl WorkspaceSession {
             snapshot_ids.insert(incoming_id, canonical);
         }
         for report in &mut incoming.agent_reports {
-            report.snapshot_id = snapshot_ids[&report.snapshot_id];
+            if let Some(canonical) = snapshot_ids.get(&report.snapshot_id) {
+                report.snapshot_id = *canonical;
+            }
+            // Unmapped references may target destination evidence; combined graph validation
+            // rejects any still missing before the import prepares publication effects.
         }
         let archive = Archive {
             version: 2,
