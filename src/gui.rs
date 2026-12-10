@@ -1,5 +1,7 @@
 //! Loopback HTTP adapter and embedded browser assets for the shared application core.
 
+mod bundles;
+mod report_activity;
 mod reports;
 mod review;
 
@@ -28,6 +30,8 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .merge(reports::routes())
         .merge(review::routes())
+        .merge(report_activity::routes())
+        .merge(bundles::routes())
         .merge(editing::routes())
         .route("/api/workspaces", get(list_workspaces))
         .route("/api/workspaces/initialize", post(initialize_workspace))

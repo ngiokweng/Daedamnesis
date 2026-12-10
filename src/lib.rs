@@ -19,6 +19,7 @@ mod maintenance;
 mod management;
 pub mod registry;
 mod replay;
+mod report_activity;
 mod report_review;
 mod reports;
 mod retrieval;
@@ -38,9 +39,8 @@ pub use registry::{
     RegisteredWorkspace, RegistryError, RegistryListing, WorkspaceContext, WorkspaceRegistry,
 };
 pub use replay::{IdentifiedOutcome, RequestConflict};
-pub use reports::*;
-mod report_activity;
 pub use report_activity::*;
+pub use reports::*;
 pub use retrieval::*;
 pub use state::*;
 

@@ -159,6 +159,48 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
         edited["result"]["value"]["experience"]["title"],
         "HTTP editor saved"
     );
+    let bundle = workspace
+        .create_bundle(daedamnesis::BundleDraft {
+            name: "HTTP helper".into(),
+            version: "2.0".into(),
+            usage_contract: daedamnesis::UsageContract {
+                instructions: "Run helper externally with INPUT".into(),
+            },
+            environment: vec![],
+            compatibility: Default::default(),
+        })
+        .unwrap();
+    let response = get(address, "/api/workspaces/main/bundles", address);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let catalog: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(catalog["workspace"], context["workspace"]);
+    assert_eq!(catalog["result"][0], serde_json::to_value(&bundle).unwrap());
+    let pins_path = format!(
+        "/api/workspaces/main/experiences/{}/pins",
+        record["experience"]["id"].as_str().unwrap()
+    );
+    let pins = serde_json::json!({"request_id":"http-pins", "expected_state":edited["result"]["value"]["state_token"], "references":[bundle.reference], "context":{"reason":"Match firmware parser", "summary":"Pin helper 2.0", "triggering_feedback":null}});
+    let pinned = mutate(address, "POST", &pins_path, pins.clone());
+    assert_eq!(
+        pinned["result"]["value"]["experience"]["bundle_references"],
+        pins["references"]
+    );
+    assert_eq!(
+        mutate(address, "POST", &pins_path, pins.clone())["result"]["replayed"],
+        true
+    );
+    let mut invalid = pins.clone();
+    invalid["request_id"] = "invalid-pins".into();
+    invalid["expected_state"] = pinned["result"]["value"]["state_token"].clone();
+    invalid["references"][0]["version"] = "missing".into();
+    assert!(mutation_response(address, "POST", &pins_path, invalid).contains("not_found"));
+    let mut stale = pins.clone();
+    stale["request_id"] = "stale-pins".into();
+    assert!(mutation_response(address, "POST", &pins_path, stale).contains("stale_state"));
+    let mut cosmetic = pins;
+    cosmetic["request_id"] = "cosmetic-pins".into();
+    cosmetic["change"] = "textual_correction".into();
+    assert!(mutation_response(address, "POST", &pins_path, cosmetic).contains("invalid_input"));
     let lifecycle_path = format!("/api/workspaces/main/experiences/{}/lifecycle", admitted.id);
     let retirement = serde_json::json!({
         "request_id": "http-remove", "expected_state": detail["result"]["state_token"],
