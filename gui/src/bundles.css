@@ -1,0 +1,13 @@
+.bundle-controls { border-block-start: 1px solid var(--line); margin-block-start: 1.5rem; padding-block-start: .5rem; overflow-wrap: anywhere; }
+.bundle-controls fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.bundle-controls legend { margin-block-end: .75rem; }
+.bundle-controls label { display: block; margin-block: 1rem .3rem; }
+.bundle-controls :is(input, textarea, select) { display: block; box-sizing: border-box; inline-size: 100%; max-inline-size: 100%; padding: .6rem; font: inherit; font-size: 1rem; color: var(--ink); background: var(--panel); border: 1px solid var(--control-line); border-radius: 5px; }
+.bundle-controls textarea { resize: vertical; }
+.bundle-controls :is(input, textarea, select):user-invalid { border-width: 2px; }
+.bundle-controls button { min-block-size: 48px; margin-block: .3rem; }
+.pin-row { border-block-end: 1px solid var(--line); padding-block-end: .6rem; margin-block-end: .6rem; }
+.pin-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.bundle-inspection { border: 1px solid var(--line); padding: 1rem; margin-block-start: 1rem; }
+.bundle-inspection h4 { margin-block: 1.2rem .4rem; }
+.bundle-instructions { white-space: pre-wrap; }

@@ -511,6 +511,12 @@ pub(crate) fn validate_draft(draft: &BundleDraft) -> io::Result<()> {
 }
 
 impl crate::Workspace {
+    /// Lists complete published metadata ordered by Bundle identity and exact version.
+    /// Reads under the workspace lock; no version is implicitly selected as latest.
+    pub fn list_bundle_versions(&self) -> io::Result<Vec<BundleVersion>> {
+        self.session()?.stored_bundle_versions()
+    }
+
     /// Creates an independent identity and first version once for an exact request identifier.
     /// Identical retries return the original metadata, including after deletion; changed input
     /// or another operation with that identifier fails with `AlreadyExists`.
