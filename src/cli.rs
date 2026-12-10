@@ -6,6 +6,7 @@ mod feedback;
 mod historical;
 mod interchange;
 mod pins;
+mod reports;
 mod skills;
 mod workspaces;
 
@@ -52,6 +53,7 @@ enum Operation {
     DeclareConflict(conflict::Declaration),
     UpdateContent(ContentUpdateInput),
     SetBundlePins(pins::Input),
+    Report(reports::Command),
 }
 
 #[derive(Deserialize)]
@@ -201,6 +203,7 @@ impl Request {
                 ),
                 1,
             ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
+            (Some("report"), _) => Operation::Report(reports::Command::parse(&positional[1..])?),
             (Some("init"), 1) => Operation::Initialize,
             (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
@@ -318,6 +321,7 @@ impl Request {
             Operation::Lifecycle(operation) => operation.execute(&workspace),
             Operation::Initialize | Operation::Open => Ok(json!({"status": "ready"})),
             Operation::Feedback(command) => command.execute(&workspace),
+            Operation::Report(command) => command.execute(&workspace),
             Operation::FullRead(input) => input.execute(&workspace),
             Operation::SetBundlePins(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
@@ -453,6 +457,7 @@ fn help() -> Value {
         "identified_writes": "Supply optional request_id in admit JSON. Identifiers are exact nonblank strings scoped to the selected workspace. Retry the same operation and complete input with the same identifier after a lost response or persistence error: the original committed Experience is returned with replayed=true, even after later edits. Different operation or payload with that identifier fails as request_conflict. Use different identifiers for intentionally distinct admissions with identical content. Omit request_id to perform a new admission each time. Once committed, interrupted effects recover before later operations; an error can mean the decision committed. Local retry identities remain local and are not exported with knowledge.",
         "exit_status": {"0": "success", "1": "persistence_error", "2": "invalid_input", "3": "not_found", "4": "invalid_workspace", "5": "request_conflict", "6": "stale_state", "7": "already_exists"}
     });
+    reports::extend_help(&mut help);
     feedback::extend_help(&mut help);
     interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
@@ -492,6 +497,12 @@ Knowledge:
   snapshot                     Inspect a retained snapshot from JSON
   recover-snapshot             Restore a retained snapshot from JSON
   declare-conflict             Record a disagreement between Experiences from JSON
+
+Agent Reports:
+  report selection ID          Read current exact application content identity
+  report start                 Register before applying; JSON stdin
+  report list                  List paginated reports; JSON stdin
+  report read REPORT_ID        Read immutable application evidence
 
 Feedback:
   feedback submit              Record an observation from JSON

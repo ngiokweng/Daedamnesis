@@ -18,6 +18,7 @@ mod maintenance;
 mod management;
 pub mod registry;
 mod replay;
+mod reports;
 mod retrieval;
 mod state;
 
@@ -34,6 +35,7 @@ pub use registry::{
     RegisteredWorkspace, RegistryError, RegistryListing, WorkspaceContext, WorkspaceRegistry,
 };
 pub use replay::{IdentifiedOutcome, RequestConflict};
+pub use reports::*;
 pub use retrieval::*;
 pub use state::*;
 
@@ -102,6 +104,7 @@ impl WorkspaceSession {
         }
         let timestamp = system_time()?;
         let experience = Experience {
+            statistics_group: StatisticsGroupId::new_v4(),
             title: draft.title,
             created_at: timestamp,
             updated_at: timestamp,

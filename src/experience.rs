@@ -153,6 +153,8 @@ pub struct ExperienceDraft {
 /// Current record of an admitted Experience.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Experience {
+    /// Application evidence group captured independently of exact content identity.
+    pub statistics_group: crate::StatisticsGroupId,
     /// Recognizable title for management and selection.
     pub title: String,
     /// System admission time as Unix milliseconds.

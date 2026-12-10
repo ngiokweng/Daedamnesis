@@ -1,0 +1,136 @@
+use daedamnesis::*;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn get(address: &str, route: &str) -> (String, Value) {
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "GET {route} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    let (header, body) = response.split_once("\r\n\r\n").unwrap();
+    (
+        header.into(),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
+}
+struct Host(std::process::Child);
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
+    let local = tempfile::tempdir().unwrap();
+    let alpha = local.path().join("alpha");
+    let beta = local.path().join("beta");
+    let workspace = Workspace::initialize(&alpha).unwrap();
+    Workspace::initialize(&beta).unwrap();
+    let registry = WorkspaceRegistry::at(local.path().join("daedamnesis"));
+    registry.add("alpha", &alpha).unwrap();
+    registry.add("beta", &beta).unwrap();
+    let experience = workspace
+        .admit(
+            ExperienceDraft {
+                title: "HTTP report".into(),
+                content: "Preserve the exact selected method".into(),
+                applicability: Applicability::default(),
+                tags: vec![],
+            },
+            Review::Human,
+        )
+        .unwrap();
+    let selection = workspace
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let input = json!({"request_id":"http-evidence","selection":{"source":"current","experience_id":experience.id,"content_id":selection.content_id,"statistics_group":selection.statistics_group},"agent":"agent-one","task":"imports","session":"one","reason":"Inspect imported runtime"});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddm"))
+        .arg("--workspace")
+        .arg(&alpha)
+        .args(["report", "start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = started["result"]["report"]["id"].as_str().unwrap();
+    let mut host = Host(
+        Command::new(env!("CARGO_BIN_EXE_ddm"))
+            .args(["gui", "--no-open", "--port", "0"])
+            .env("LOCALAPPDATA", local.path())
+            .env("XDG_DATA_HOME", local.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = host.0.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+        let _ = send.send(result);
+    });
+    let ready: Value = serde_json::from_str(
+        &receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let address = ready["result"]["url"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let (header, list) = get(
+        address,
+        "/api/workspaces/alpha/reports?agent=agent-one&page_size=1",
+    );
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}");
+    assert_eq!(list["workspace"], json!(alpha.canonicalize().unwrap()));
+    assert_eq!(list["result"]["total"], 1);
+    assert_eq!(list["result"]["items"][0]["status"], "pending");
+    let (_, detail) = get(address, &format!("/api/workspaces/alpha/reports/{id}"));
+    assert_eq!(
+        detail["result"]["snapshot"]["selection"]["experience"]["content"],
+        "Preserve the exact selected method"
+    );
+    assert!(
+        get(address, &format!("/api/workspaces/beta/reports/{id}"))
+            .0
+            .starts_with("HTTP/1.1 404")
+    );
+    assert_eq!(
+        get(address, "/api/workspaces/beta/reports").1["result"]["total"],
+        0
+    );
+    assert!(
+        get(address, "/api/workspaces/alpha/reports?page_size=0")
+            .0
+            .starts_with("HTTP/1.1 400")
+    );
+    assert_eq!(registry.list().unwrap().current.as_deref(), Some("alpha"));
+}
