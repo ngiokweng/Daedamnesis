@@ -26,6 +26,24 @@ struct Archive {
 }
 
 impl WorkspaceSession {
+    /// Reads exact versions once, validating paths and merging equal legacy copies.
+    pub(crate) fn stored_bundle_versions(&self) -> io::Result<Vec<BundleVersion>> {
+        merge(
+            Vec::new(),
+            records_at(
+                &self.experiences.parent().unwrap().join("bundles"),
+                true,
+                |b: &BundleVersion| {
+                    vec![
+                        crate::bundle::storage_key(&b.reference),
+                        bundle_key(&b.reference),
+                    ]
+                },
+            )?,
+            |b| bundle_key(&b.reference),
+        )
+    }
+
     pub(crate) fn export(&self) -> io::Result<Vec<u8>> {
         let archive = self.archive()?;
         archive.validate()?;
@@ -127,16 +145,7 @@ impl WorkspaceSession {
                 e.id.to_string()
             })?,
             bundle_identities: bundle_identities(&root.join("bundles"))?,
-            bundles: merge(
-                Vec::new(),
-                records_at(&root.join("bundles"), true, |b: &BundleVersion| {
-                    vec![
-                        crate::bundle::storage_key(&b.reference),
-                        bundle_key(&b.reference),
-                    ]
-                })?,
-                |b| bundle_key(&b.reference),
-            )?,
+            bundles: self.stored_bundle_versions()?,
             feedback: records(&root.join("feedback/records"), false, |f: &Feedback| {
                 f.id.to_string()
             })?,

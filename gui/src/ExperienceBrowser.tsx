@@ -3,6 +3,7 @@ import { get } from './api';
 import { ExperienceDetails, SystemTime } from './ExperienceDetails';
 import { ExperienceEditor } from './ExperienceEditor';
 import { LifecycleControls } from './LifecycleControls';
+import { PinControls } from './PinControls';
 import { ExperienceMetrics, ReportEvidenceLink } from './ExperienceMetrics';
 import { experiencesUrl, type CurrentExperience, type ManagementPage } from './experiences';
 
@@ -101,8 +102,9 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
           {selected && !current && !detailError && <p>Opening Experience…</p>}
           {detailError && <p role="alert" className="error">{detailError}</p>}
           {current && <ExperienceDetails current={current} onEdit={editor ? undefined : () => { setSaved(''); setEditor({ key: crypto.randomUUID(), current }); }} />}
-          {current && <ExperienceMetrics key={current.experience.id} workspace={workspace} experienceId={current.experience.id} title={current.experience.title} />}
-          {current && <LifecycleControls key={current.experience.id} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
+          {current && <ExperienceMetrics key={`metrics-${current.experience.id}`} workspace={workspace} experienceId={current.experience.id} title={current.experience.title} />}
+          {current && <LifecycleControls key={`lifecycle-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
+          {current && <PinControls key={`pins-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
         </aside>
       </div>
     </div>

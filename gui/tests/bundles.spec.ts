@@ -1,0 +1,58 @@
+import { test, expect } from './fixtures';
+import { join } from 'node:path';
+
+test('inspect exact Usage Contracts and save meaningful pins while theme and editor drafts persist', async ({ page, host }) => {
+  const input = (command: string[], value: unknown) => host.cliInput(['--workspace', join(host.root, 'alpha'), ...command], value).result;
+  const metadata = { name: 'Import helper', version: '1.0', usage_contract: { instructions: 'Run inspect.py INPUT externally; interpret JSON output.' }, environment: [{ name: 'Python', requirement: '>=3.12' }], compatibility: { platform: 'linux' } };
+  const first = input(['bundle', 'create'], metadata).bundle;
+  input(['bundle', 'publish'], { ...metadata, id: first.reference.id, version: '2.0', usage_contract: { instructions: 'Run inspect-v2.py INPUT externally.' } });
+  const admitted = input(['admit'], { title: 'Import analysis', content: 'Inspect import names.', applicability: { facets: {}, conditions: [] }, tags: [], review: 'human' }).experience;
+  const initial = host.cli('--workspace', join(host.root, 'alpha'), 'read', admitted.id).result;
+  input(['set-bundle-pins'], { request_id: 'initial-pin', experience_id: admitted.id, expected_state: initial.state_token, references: [first.reference], context: { reason: 'Use original helper', summary: 'Pin helper 1.0', triggering_feedback: null } });
+  await page.goto(`${host.url}workspace?workspace=alpha`);
+  await page.getByRole('button', { name: 'Import analysis', exact: true }).click();
+  const pins = page.getByRole('form', { name: 'Maintain Bundle pins' });
+  await expect(pins).toBeVisible();
+  await pins.getByRole('button', { name: 'Inspect pinned 1.0' }).click();
+  const inspector = page.getByRole('region', { name: 'Bundle inspection' });
+  await expect(inspector.getByText(metadata.usage_contract.instructions, { exact: true })).toBeVisible();
+  await expect(inspector.getByText('>=3.12', { exact: true })).toBeVisible();
+  await inspector.getByLabel('Inspect published version').selectOption('2.0');
+  await expect(inspector.getByText('Run inspect-v2.py INPUT externally.', { exact: true })).toBeVisible();
+  await pins.getByLabel('Pinned version 1').selectOption(`${first.reference.id}/2.0`);
+  await pins.getByLabel('Pin change reason (required)').fill('The firmware requires the new parser');
+  await pins.getByLabel('Pin change summary (required)').fill('Pin helper 2.0');
+  await page.getByRole('button', { name: 'Edit Experience', exact: true }).click();
+  await page.getByLabel('Title (required)', { exact: true }).fill('Unsubmitted editor title');
+  for (const name of [/Graphite/, /Ink/]) {
+    await page.getByRole('button', { name }).click();
+    await expect(pins.getByLabel('Pin change reason (required)')).toHaveValue('The firmware requires the new parser');
+    await expect(page.getByLabel('Title (required)', { exact: true })).toHaveValue('Unsubmitted editor title');
+    await expect(inspector.getByLabel('Inspect published version')).toHaveValue('2.0');
+  }
+  await pins.getByRole('button', { name: 'Save Bundle pins', exact: true }).click();
+  await expect(pins.getByRole('status')).toHaveText('Bundle pins saved.');
+  await expect(page.getByLabel('Title (required)', { exact: true })).toHaveValue('Unsubmitted editor title');
+  expect(host.cli('--workspace', join(host.root, 'alpha'), 'read', admitted.id).result.experience.bundle_references).toEqual([{ id: first.reference.id, version: '2.0' }]);
+  await page.reload();
+  await page.getByRole('button', { name: 'Import analysis', exact: true }).click();
+  await expect(pins.getByLabel('Pinned version 1')).toHaveValue(`${first.reference.id}/2.0`);
+  await pins.getByRole('button', { name: 'Remove pin 1', exact: true }).click();
+  await pins.getByLabel('Pin change reason (required)').fill('No helper is needed');
+  await pins.getByLabel('Pin change summary (required)').fill('Remove the helper');
+  await pins.getByRole('button', { name: 'Save Bundle pins', exact: true }).click();
+  await expect(pins.getByRole('status')).toHaveText('Bundle pins saved.');
+  await pins.getByRole('button', { name: 'Add Bundle pin', exact: true }).click();
+  await pins.getByLabel('Pinned version 1').selectOption(`${first.reference.id}/1.0`);
+  await pins.getByLabel('Pin change reason (required)').fill('Use the original supported parser');
+  await pins.getByLabel('Pin change summary (required)').fill('Add helper 1.0');
+  const current = host.cli('--workspace', join(host.root, 'alpha'), 'read', admitted.id).result;
+  input(['update-content'], { request_id: 'outside-edit', experience_id: admitted.id, expected_state: current.state_token, content: 'Inspect imports with external guidance.', change: 'textual_correction' });
+  await pins.getByRole('button', { name: 'Save Bundle pins', exact: true }).click();
+  await expect(pins.getByRole('alert')).toContainText(/stale|changed/i);
+  await pins.getByRole('button', { name: 'Reload current pins context' }).click();
+  await expect(pins.getByLabel('Pin change reason (required)')).toHaveValue('Use the original supported parser');
+  await pins.getByRole('button', { name: 'Save Bundle pins', exact: true }).click();
+  await expect(pins.getByRole('status')).toHaveText('Bundle pins saved.');
+  expect(host.cli('--workspace', join(host.root, 'alpha'), 'read', admitted.id).result.experience.bundle_references).toEqual([first.reference]);
+});

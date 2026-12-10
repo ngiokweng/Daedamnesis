@@ -22,6 +22,110 @@ fn bundle(version: &str) -> BundleDraft {
 }
 
 #[test]
+fn published_choices_and_reasoned_pins_survive_reopen_without_partial_invalid_updates() {
+    use daedamnesis::{BundleReference, RevisionContext, RevisionKind};
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let first = workspace.create_bundle(bundle("1.0")).unwrap();
+    let second = workspace
+        .publish_bundle_version(first.reference.id, bundle("2.0"))
+        .unwrap();
+    assert_eq!(
+        workspace.list_bundle_versions().unwrap(),
+        vec![first.clone(), second.clone()]
+    );
+    let admitted = experience(&workspace);
+    let before = workspace.read_current(admitted.id).unwrap().unwrap();
+    let context = RevisionContext {
+        reason: "Use the parser matching this firmware".into(),
+        summary: "Pin import helper 2.0".into(),
+        triggering_feedback: None,
+    };
+    let saved = workspace
+        .set_bundle_references_identified(
+            "pin-2",
+            admitted.id,
+            before.state_token.clone(),
+            vec![second.reference.clone()],
+            context.clone(),
+        )
+        .unwrap();
+    assert_ne!(saved.value.state_token, before.state_token);
+    let revision = saved.value.experience.revisions.last().unwrap();
+    assert_eq!(revision.kind, RevisionKind::BundleReferencesChanged);
+    assert_eq!(revision.bundles_before, vec![]);
+    assert_eq!(revision.bundles_after, vec![second.reference.clone()]);
+    assert_eq!(revision.context, context);
+    let unknown = BundleReference {
+        id: first.reference.id,
+        version: "missing".into(),
+    };
+    assert_eq!(
+        workspace
+            .set_bundle_references_identified(
+                "invalid",
+                admitted.id,
+                saved.value.state_token.clone(),
+                vec![unknown],
+                context.clone()
+            )
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        workspace
+            .set_bundle_references_identified(
+                "stale",
+                admitted.id,
+                before.state_token.clone(),
+                vec![],
+                context.clone()
+            )
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(workspace);
+    let reopened = Workspace::open(local.path()).unwrap();
+    assert_eq!(
+        reopened.read_current(admitted.id).unwrap(),
+        Some(saved.value.clone())
+    );
+    assert!(
+        reopened
+            .set_bundle_references_identified(
+                "pin-2",
+                admitted.id,
+                before.state_token,
+                vec![second.reference],
+                context.clone()
+            )
+            .unwrap()
+            .replayed
+    );
+    let removed = reopened
+        .set_bundle_references_identified(
+            "remove",
+            admitted.id,
+            saved.value.state_token,
+            vec![],
+            context,
+        )
+        .unwrap();
+    assert!(
+        Workspace::open(local.path())
+            .unwrap()
+            .read(admitted.id)
+            .unwrap()
+            .unwrap()
+            .bundle_references
+            .is_empty()
+    );
+    assert_eq!(removed.value.experience.revisions.len(), 2);
+}
+
+#[test]
 fn retrieval_prefers_explicit_bundle_compatibility_over_unknown_evidence() {
     let local = tempfile::tempdir().unwrap();
     let workspace = Workspace::initialize(local.path()).unwrap();
