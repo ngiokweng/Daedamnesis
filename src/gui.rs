@@ -1,7 +1,7 @@
 //! Loopback HTTP adapter and embedded browser assets for the shared application core.
 
-mod reports;
 mod report_activity;
+mod reports;
 
 use std::io::{self, Write};
 use std::sync::Arc;

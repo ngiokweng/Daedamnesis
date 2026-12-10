@@ -98,7 +98,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
           <table><caption className="visually-hidden">Agent Reports in {workspace}, newest activity first</caption><thead><tr><th scope="col">Reason</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Ended</th></tr></thead><tbody>
             {page?.items.map(report => <tr key={report.id} className={selected === report.id ? 'selected' : ''}>
               <th scope="row"><button type="button" className="item-title" aria-pressed={selected === report.id} onClick={() => { pause(); setSelected(report.id); }}>{report.start.reason}<span className="report-number"> · #{report.sequence}</span></button><div className="experience-tags">{report.start.task} / {report.start.session}</div></th>
-              <td>{report.start.agent}</td><td><span className="badge">{report.status[0].toUpperCase() + report.status.slice(1)}</span></td><td><SystemTime value={report.started_at} /></td><td>{report.completion ? <SystemTime value={report.completion.completed_at} /> : '—'}</td>
+              <td>{report.start.agent}</td><td><span className="badge">{report.status[0].toUpperCase() + report.status.slice(1)}</span></td><td><SystemTime value={report.started_at} /></td><td>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</td>
             </tr>)}
           </tbody></table>
           {!page && loading && <p className="empty">Opening Agent Reports…</p>}
@@ -131,7 +131,7 @@ function ReportEvidence({ detail }: { detail: ReportDetail }) {
     <p>{report.start.reason}</p>
     <dl className="experience-metadata"><dt>Report identity</dt><dd><code>{report.id}</code></dd><dt>Agent</dt><dd>{report.start.agent}</dd><dt>Task</dt><dd>{report.start.task}</dd><dt>Session</dt><dd>{report.start.session}</dd><dt>Started</dt><dd><SystemTime value={report.started_at} /></dd><dt>Original workspace</dt><dd><code>{report.workspace}</code></dd></dl>
     <p className="availability">The Agent registered this application before use. Pending records await a completion declaration; elapsed time does not imply failure.</p>
-    {report.completion && <section aria-label="Original completion"><h3>Original completion</h3><p>{report.completion.outcome[0].toUpperCase() + report.completion.outcome.slice(1)} · <SystemTime value={report.completion.completed_at} /></p></section>}
+    <section aria-label="Original completion"><dl className="experience-metadata"><dt>Original completion</dt><dd>{report.completion?.outcome ?? 'Awaiting declaration'}</dd><dt>Ended</dt><dd>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</dd></dl></section>
     <h3>Selected content</h3><pre className="experience-content">{content.content}</pre>
     <h3>Selected Applicability</h3><dl>{Object.entries(content.applicability.facets).filter(([, value]) => value !== null).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value?.replaceAll('_', ' ')}</dd></div>)}</dl>
     {content.applicability.conditions.length ? <ul>{content.applicability.conditions.map((condition, i) => <li key={i}>{condition}</li>)}</ul> : <p>No additional conditions.</p>}

@@ -199,7 +199,7 @@ impl Workspace {
             }
             history.push((observed_sequence, report));
         }
-        history.sort_by(|a, b| (b.0, b.1.id).cmp(&(a.0, a.1.id)));
+        history.sort_by_key(|item| std::cmp::Reverse((item.0, item.1.id)));
         let total = history.len();
         Ok(ReportLivePage {
             page: ReportPage {

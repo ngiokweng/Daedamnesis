@@ -91,7 +91,7 @@ test('completion activity crosses status filters without replacing the report be
   expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
   await page.getByRole('button', { name: 'Follow latest activity', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('1 report');
-  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('Success');
+  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('success');
   await expect(page.getByRole('button', { name: /Completion application 0 ·/ })).toHaveAttribute('aria-pressed', 'true');
   await page.getByLabel('Report status').selectOption('pending');
   await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
@@ -102,6 +102,6 @@ test('completion activity crosses status filters without replacing the report be
   await expect(detail.getByText('Completion application 0', { exact: true })).toBeVisible();
   host.cliInput(['--workspace', path, 'report', 'complete'], { request_id: 'newest-completion', report_id: newest.id, outcome: 'inconclusive' });
   await expect(detail.getByText('Completion application 25', { exact: true })).toBeVisible({ timeout: 3000 });
-  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('Inconclusive');
+  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('inconclusive');
   await expect(page.getByRole('button', { name: /Completion application 25 ·/ })).toHaveAttribute('aria-pressed', 'true');
 });
