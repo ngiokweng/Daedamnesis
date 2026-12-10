@@ -3,6 +3,7 @@ import { get } from './api';
 import { ExperienceDetails, SystemTime } from './ExperienceDetails';
 import { ExperienceEditor } from './ExperienceEditor';
 import { LifecycleControls } from './LifecycleControls';
+import { PermanentDeleteControls } from './PermanentDeleteControls';
 import { PinControls } from './PinControls';
 import { ExperienceMetrics, ReportEvidenceLink } from './ExperienceMetrics';
 import { experiencesUrl, type CurrentExperience, type ManagementPage } from './experiences';
@@ -105,6 +106,15 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
           {current && <ExperienceMetrics key={`metrics-${current.experience.id}`} workspace={workspace} experienceId={current.experience.id} title={current.experience.title} />}
           {current && <LifecycleControls key={`lifecycle-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
           {current && <PinControls key={`pins-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
+          {current && <PermanentDeleteControls key={`deletion-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} onDeleted={() => {
+            setSaved(`Permanently deleted ${current.experience.title}.`);
+            setSelected(previous => previous === current.experience.id ? undefined : previous);
+            setCurrent(previous => previous?.experience.id === current.experience.id ? undefined : previous); setDetailError('');
+            if (editor?.current?.experience.id === current.experience.id) setEditor(undefined);
+            setQuery(previous => ({ ...previous, offset: 0 }));
+            setListRefresh(value => value + 1);
+            inspector.current?.focus();
+          }} />}
         </aside>
       </div>
     </div>
