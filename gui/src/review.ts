@@ -13,9 +13,3 @@ export type FeedbackDiagnostics = { feedback: Feedback; trace: { id: string; rul
 export function feedbackUrl(workspace: string, id: string): string {
   return `/api/workspaces/${encodeURIComponent(workspace)}/feedback/${encodeURIComponent(id)}`;
 }
-
-/** Preserves the same request identity when retrying a form after an uncertain response. */
-export function reviewRequest(previous: { serialized: string; requestId: string } | undefined, input: unknown) {
-  const serialized = JSON.stringify(input);
-  return previous?.serialized === serialized ? previous : { serialized, requestId: crypto.randomUUID() };
-}

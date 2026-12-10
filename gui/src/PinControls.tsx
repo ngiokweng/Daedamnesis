@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { get, mutate } from './api';
+import { get, mutate, requestAttempt } from './api';
 import { BundleInspector } from './BundleInspector';
 import { bundlesUrl, pinKey, type BundleReference, type BundleVersion } from './bundles';
 import { experiencesUrl, type CurrentExperience } from './experiences';
@@ -25,7 +25,7 @@ export function PinControls({ workspace, current, onChanged }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const attempt = useRef<{ payload: string; requestId: string } | undefined>(undefined);
+  const attempt = useRef<ReturnType<typeof requestAttempt>>(undefined);
   const url = `${experiencesUrl(workspace)}/${encodeURIComponent(current.experience.id)}`;
 
   useEffect(() => {
@@ -46,9 +46,7 @@ export function PinControls({ workspace, current, onChanged }: {
     const references = rows.map(row => versions.find(value => pinKey(value.reference) === row.value)?.reference);
     if (references.some(value => !value)) { setError('Select an available exact published version for every pin.'); return; }
     const input = { expected_state: base.state_token, references, context: { reason, summary, triggering_feedback: feedback.trim() || null } };
-    const payload = JSON.stringify(input);
-    // A failed response may follow a committed journal decision; preserve the exact retry.
-    if (attempt.current?.payload !== payload) attempt.current = { payload, requestId: crypto.randomUUID() };
+    attempt.current = requestAttempt(attempt.current, input);
     setBusy(true); setError(''); setMessage('');
     try {
       const result = await mutate<Outcome>(`${url}/pins`, 'POST', { ...input, request_id: attempt.current.requestId });

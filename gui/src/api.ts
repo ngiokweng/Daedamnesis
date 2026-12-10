@@ -39,3 +39,9 @@ function selectedWorkspaceHeaders(): Record<string, string> {
   const path = new URLSearchParams(location.search).get('path');
   return path === null ? {} : { 'X-Daedamnesis-Workspace': JSON.stringify(path).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`) };
 }
+
+/** Returns a form-local request identity: retry unchanged JSON input; allocate anew for changed input. */
+export function requestAttempt(previous: { serialized: string; requestId: string } | undefined, input: unknown) {
+  const serialized = JSON.stringify(input);
+  return previous?.serialized === serialized ? previous : { serialized, requestId: crypto.randomUUID() };
+}
