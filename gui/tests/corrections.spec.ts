@@ -47,7 +47,7 @@ test('Agent corrections preserve readable declarations and Feedback while frozen
   await detail.getByLabel('Independent interpretation', { exact: true }).fill('Human review remains independent of both Agent corrections.');
   await detail.getByRole('button', { name: 'Add interpretation', exact: true }).click();
   await expect(detail.getByText('Human review remains independent of both Agent corrections.', { exact: true })).toBeVisible();
-  expect(host.cli('--workspace', path, 'report', 'metrics', experience.id).result).toMatchObject({ usage: 2, success: 1, failure: 0, pending: 1 });
+  expect(host.cli('--workspace', path, 'report', 'metrics', experience.id).result.lifetime).toMatchObject({ usage: 2, success: 1, failure: 0, pending: 1 });
   await history.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('correction-history.png'), fullPage: true });
 });

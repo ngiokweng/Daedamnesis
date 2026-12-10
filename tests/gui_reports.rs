@@ -196,8 +196,8 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
             experience.id
         ),
     );
-    assert_eq!(metrics["result"]["usage"], 1);
-    assert_eq!(metrics["result"]["inconclusive"], 1);
+    assert_eq!(metrics["result"]["lifetime"]["usage"], 1);
+    assert_eq!(metrics["result"]["lifetime"]["inconclusive"], 1);
     let (_, page) = get(address, "/api/workspaces/alpha/experiences");
     assert_eq!(
         page["result"]["items"][0]["report_metrics"],
@@ -324,4 +324,49 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
             .len(),
         1
     );
+    let updated = workspace
+        .update_content(
+            experience.id,
+            "Revised method".into(),
+            ContentChange::MeaningfulRevision(RevisionContext {
+                reason: "Method changed".into(),
+                summary: "Revised imports".into(),
+                triggering_feedback: None,
+            }),
+        )
+        .unwrap();
+    let (_, totals) = get(
+        address,
+        &format!(
+            "/api/workspaces/alpha/experiences/{}/report-metrics",
+            experience.id
+        ),
+    );
+    assert_eq!(
+        totals["result"]["statistics_group"],
+        json!(updated.statistics_group)
+    );
+    assert_eq!(totals["result"]["lifetime"]["usage"], 2);
+    assert_eq!(totals["result"]["current_group"]["usage"], 0);
+    for (group, total) in [
+        (experience.statistics_group, 2),
+        (updated.statistics_group, 0),
+    ] {
+        for route in ["reports", "reports/live"] {
+            let (header, response) = get(
+                address,
+                &format!(
+                    "/api/workspaces/alpha/{route}?experience_id={}&statistics_group={group}",
+                    experience.id
+                ),
+            );
+            assert!(header.starts_with("HTTP/1.1 200"), "{header}: {response}");
+            let page = if route.ends_with("live") {
+                &response["result"]["page"]
+            } else {
+                &response["result"]
+            };
+            assert_eq!(page["total"], total);
+        }
+    }
 }

@@ -86,7 +86,8 @@ fn correction_retains_original_and_diagnostics_while_counting_only_latest_outcom
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,
@@ -127,7 +128,8 @@ fn correction_retains_original_and_diagnostics_while_counting_only_latest_outcom
         let metrics = workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .lifetime;
         assert_eq!(metrics.usage, 1);
         match outcome {
             ReportOutcome::Success => assert_eq!(
@@ -180,7 +182,8 @@ fn correction_retains_original_and_diagnostics_while_counting_only_latest_outcom
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,
@@ -284,7 +287,8 @@ fn original_failure_is_retained_and_historical_reads_exclude_later_corrections_a
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,
@@ -383,7 +387,8 @@ fn corrections_require_completed_report_original_agent_reason_and_exact_failure_
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             cancelled: 1,
@@ -696,7 +701,8 @@ fn interrupted_feedback_publication_blocks_readers_then_recovers_one_failure_and
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,

@@ -67,8 +67,8 @@ pub struct ManagedExperience {
     pub created_at: u64,
     /// Latest actual mutation time as Unix milliseconds.
     pub updated_at: u64,
-    /// Lifetime application evidence across all historical content groups.
-    pub report_metrics: crate::ReportMetrics,
+    /// Lifetime evidence and totals for the current meaningful content group.
+    pub report_metrics: crate::ExperienceReportMetrics,
 }
 
 /// One page and its total, observed under the same workspace lock.
@@ -132,9 +132,7 @@ impl Workspace {
             .skip(query.offset)
             .take(query.page_size)
             .map(|e| ManagedExperience {
-                report_metrics: crate::ReportMetrics::from_reports(
-                    reports.iter().filter(|r| r.experience_id == e.id),
-                ),
+                report_metrics: crate::ExperienceReportMetrics::from_reports(&e, &reports),
                 id: e.id,
                 title: e.title,
                 lifecycle: e.lifecycle,

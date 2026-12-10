@@ -202,6 +202,9 @@ impl Workspace {
                 && query.task.as_ref().is_none_or(|v| *v == r.start.task)
                 && query.session.as_ref().is_none_or(|v| *v == r.start.session)
                 && query.experience_id.is_none_or(|v| v == r.experience_id)
+                && query
+                    .statistics_group
+                    .is_none_or(|v| v == r.statistics_group)
         };
         let mut new_activity = 0;
         let mut latest = None;

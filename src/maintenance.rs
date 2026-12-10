@@ -444,6 +444,25 @@ impl WorkspaceSession {
         context: RevisionContext,
         feedback_category: Option<FeedbackCategory>,
     ) {
+        let method_changed = match &kind {
+            RevisionKind::ContentUpdated
+            | RevisionKind::ApplicabilityNarrowed
+            | RevisionKind::BundleReferencesChanged => true,
+            RevisionKind::LifecycleChanged => false,
+            RevisionKind::SnapshotRecovered { .. } => {
+                let mut previous_pins = previous.bundle_references.clone();
+                let mut restored_pins = experience.bundle_references.clone();
+                canonicalize_pins(&mut previous_pins);
+                canonicalize_pins(&mut restored_pins);
+                previous.content != experience.content
+                    || previous.applicability != experience.applicability
+                    || previous_pins != restored_pins
+            }
+        };
+        if method_changed {
+            // Recovery starts fresh evidence too: it must never reuse an earlier cohort.
+            experience.statistics_group = crate::StatisticsGroupId::new_v4();
+        }
         let id = RevisionId::new_v4();
         experience.stable_snapshots.push(StableSnapshot {
             revision_id: id,

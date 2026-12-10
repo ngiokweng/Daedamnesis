@@ -94,7 +94,8 @@ fn failure_requires_feedback_and_retries_preserve_one_application_and_one_diagno
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,
@@ -252,7 +253,8 @@ fn independent_review_and_standalone_omission_keep_agent_claim_and_archive_graph
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,
@@ -427,7 +429,8 @@ fn delayed_failure_uses_selected_pins_and_rejects_a_real_but_different_trace() {
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 3,
             failure: 2,
@@ -516,7 +519,8 @@ fn interrupted_feedback_publication_blocks_readers_then_recovers_one_failure_and
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 1,
             failure: 1,

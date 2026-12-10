@@ -216,7 +216,7 @@ pub struct ReportInterpretationDraft {
     pub interpretation: String,
 }
 
-/// Lifetime application totals derived solely from persisted Agent Reports.
+/// Application totals derived solely from validated Agent Reports' latest status.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportMetrics {
     /// Every registered start contributes one application, regardless of current outcome.
@@ -247,6 +247,30 @@ impl ReportMetrics {
             }
         }
         metrics
+    }
+}
+
+/// Historical totals and evidence for the Experience's current meaningful content group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExperienceReportMetrics {
+    /// Current group identity, independent of exact content and snapshot identity.
+    pub statistics_group: StatisticsGroupId,
+    /// Every application of this Experience, across all selected groups.
+    pub lifetime: ReportMetrics,
+    /// Only applications that selected the current group.
+    pub current_group: ReportMetrics,
+}
+
+impl ExperienceReportMetrics {
+    pub(crate) fn from_reports(experience: &Experience, reports: &[AgentReport]) -> Self {
+        let selected = || reports.iter().filter(|r| r.experience_id == experience.id);
+        Self {
+            statistics_group: experience.statistics_group,
+            lifetime: ReportMetrics::from_reports(selected()),
+            current_group: ReportMetrics::from_reports(
+                selected().filter(|r| r.statistics_group == experience.statistics_group),
+            ),
+        }
     }
 }
 
@@ -319,6 +343,8 @@ pub struct ReportQuery {
     pub status: Option<ReportStatus>,
     /// Optional Experience filter.
     pub experience_id: Option<ExperienceId>,
+    /// Exact immutable group selected at application start.
+    pub statistics_group: Option<StatisticsGroupId>,
     /// Number of matching records to skip, newest first.
     pub offset: usize,
     /// Number returned, between 1 and 100.
@@ -332,6 +358,7 @@ impl Default for ReportQuery {
             session: None,
             status: None,
             experience_id: None,
+            statistics_group: None,
             offset: 0,
             page_size: 25,
         }
@@ -740,17 +767,18 @@ impl Workspace {
         })
     }
 
-    /// Derives lifetime totals across every selected content group, or None for an unknown Experience.
-    pub fn read_report_metrics(&self, id: ExperienceId) -> io::Result<Option<ReportMetrics>> {
+    /// Derives lifetime and current-group totals, or None for an unknown Experience.
+    pub fn read_report_metrics(
+        &self,
+        id: ExperienceId,
+    ) -> io::Result<Option<ExperienceReportMetrics>> {
         let session = self.session()?;
-        if session.read(id)?.is_none() {
+        let Some(experience) = session.read(id)? else {
             return Ok(None);
-        }
-        Ok(Some(ReportMetrics::from_reports(
-            session
-                .stored_reports()?
-                .iter()
-                .filter(|r| r.experience_id == id),
+        };
+        Ok(Some(ExperienceReportMetrics::from_reports(
+            &experience,
+            &session.stored_reports()?,
         )))
     }
 
@@ -827,6 +855,9 @@ impl Workspace {
                 && query.session.as_ref().is_none_or(|v| v == &r.start.session)
                 && query.status.is_none_or(|v| v == r.status)
                 && query.experience_id.is_none_or(|v| v == r.experience_id)
+                && query
+                    .statistics_group
+                    .is_none_or(|v| v == r.statistics_group)
         });
         reports.sort_by_key(|report| std::cmp::Reverse((report.sequence, report.id)));
         let total = reports.len();

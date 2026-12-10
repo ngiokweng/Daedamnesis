@@ -765,7 +765,9 @@ impl Graph<'_> {
                     && candidate.factors == result.factors
                     && candidate.applicability == result.experience.applicability
                     && candidate.tags == result.experience.tags
-                    && result.experience.lifecycle == result.factors.lifecycle,
+                    && result.experience.lifecycle == result.factors.lifecycle
+                    && result.experience.statistics_group
+                        == result.factors.report_evidence.statistics_group,
                 "trace result disagrees with captured candidate",
             )?;
             self.experience(&result.experience)?;
@@ -792,6 +794,8 @@ impl Graph<'_> {
                     "trace contains altered immutable Bundle metadata",
                 )?;
             }
+            // Diagnostic tallies are independent of frozen Report ranking evidence. Later
+            // corrections cannot retroactively change a trace's captured outcome counts.
             require(
                 result.feedback.recent.len() <= MAX_RECENT_FEEDBACK
                     && result.feedback.total
@@ -801,8 +805,7 @@ impl Graph<'_> {
                             .helpful
                             .checked_add(result.feedback.usage.unhelpful)
                             .ok_or_else(|| invalid("Feedback count overflow"))?
-                    && result.feedback.maintenance_events == result.feedback.usage.unhelpful
-                    && result.feedback.usage == result.factors.usage,
+                    && result.feedback.maintenance_events == result.feedback.usage.unhelpful,
                 "invalid trace Feedback summary",
             )?;
             for overview in &result.feedback.recent {

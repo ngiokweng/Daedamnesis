@@ -598,16 +598,29 @@ fn conflicts_have_a_fixed_context_bound_and_invalid_declarations_cannot_mutate_k
         })
         .collect::<Vec<_>>();
     // Prefer the central record so the assertion does not depend on random identity ordering.
+    let selection = workspace
+        .read_application_selection(central.id)
+        .unwrap()
+        .unwrap();
+    let application = workspace
+        .start_report(
+            "central-application",
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id: central.id,
+                    content_id: selection.content_id,
+                    statistics_group: selection.statistics_group,
+                },
+                agent: "conflict-test".into(),
+                task: "dispatch-analysis".into(),
+                session: "one".into(),
+                reason: "Apply the original dispatch interpretation".into(),
+            },
+        )
+        .unwrap()
+        .value;
     workspace
-        .submit_feedback(FeedbackDraft {
-            experience_id: central.id,
-            analysis_context: "Dispatch analysis".into(),
-            outcome: FeedbackOutcome::Helpful,
-            initial_category: FeedbackCategory::ExperienceContentError,
-            observation: "Worked in this sample".into(),
-            trace_id: None,
-            external_result: None,
-        })
+        .complete_report("central-success", application.id, ReportOutcome::Success)
         .unwrap();
     for peer in &peers {
         workspace

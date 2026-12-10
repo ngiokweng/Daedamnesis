@@ -5,8 +5,8 @@ import { ReportReview } from './ReportReview';
 import { reportsUrl, type ReportPage, type ReportDetail, type ReportLivePage } from './reports';
 import './reports.css';
 
-type Filters = { agent: string; task: string; session: string; status: string; experience_id: string; page_size: string };
-const initialFilters: Filters = { agent: '', task: '', session: '', status: '', experience_id: new URLSearchParams(location.search).get('experience_id') ?? '', page_size: '25' };
+type Filters = { agent: string; task: string; session: string; status: string; experience_id: string; statistics_group: string; page_size: string };
+const initialFilters: Filters = { agent: '', task: '', session: '', status: '', experience_id: new URLSearchParams(location.search).get('experience_id') ?? '', statistics_group: new URLSearchParams(location.search).get('statistics_group') ?? '', page_size: '25' };
 
 /** Reads bounded report pages and immutable selected evidence from the shared Workspace core. */
 export function ReportBrowser({ workspace }: { workspace: string }) {
@@ -32,7 +32,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const params = new URLSearchParams({ offset: String(query.offset), page_size: query.filters.page_size });
-    for (const key of ['agent', 'task', 'session', 'status', 'experience_id'] as const) if (query.filters[key]) params.set(key, query.filters[key]);
+    for (const key of ['agent', 'task', 'session', 'status', 'experience_id', 'statistics_group'] as const) if (query.filters[key]) params.set(key, query.filters[key]);
     if (!following && cursor !== undefined) params.set('cursor', String(cursor));
     setLoading(true);
     async function poll() {
@@ -85,7 +85,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
   return <>
     <search>
       <form className="experience-filters report-filters" aria-label="Filter Agent Reports" action={reportsUrl(workspace)} method="get" onSubmit={apply}>
-        {(['agent', 'task', 'session', 'experience_id'] as const).map(key => <div key={key}><label htmlFor={`report-${key}`}>{key === 'experience_id' ? 'Experience' : key[0].toUpperCase() + key.slice(1)} identity</label><input id={`report-${key}`} name={key} value={filters[key]} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setFilters({ ...filters, [key]: event.target.value })} /></div>)}
+        {(['agent', 'task', 'session', 'experience_id', 'statistics_group'] as const).map(key => <div key={key}><label htmlFor={`report-${key}`}>{key === 'experience_id' ? 'Experience' : key === 'statistics_group' ? 'Statistics group' : key[0].toUpperCase() + key.slice(1)} identity</label><input id={`report-${key}`} name={key} value={filters[key]} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setFilters({ ...filters, [key]: event.target.value })} /></div>)}
         <div><label htmlFor="report-status">Report status</label><select id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option><option value="success">Success</option><option value="failure">Failure</option><option value="cancelled">Cancelled</option><option value="inconclusive">Inconclusive</option></select></div>
         <div><label htmlFor="report-page-size">Reports per page</label><select id="report-page-size" name="page_size" value={filters.page_size} onChange={event => setFilters({ ...filters, page_size: event.target.value })}><option>10</option><option>25</option><option>50</option><option>100</option></select></div>
         <button type="submit">Apply filters</button><button type="button" onClick={() => setRefresh(v => v + 1)} disabled={loading}>Refresh</button>

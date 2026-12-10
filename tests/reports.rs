@@ -52,6 +52,7 @@ fn original_completion_survives_retry_reopen_and_derives_lifetime_metrics() {
             .read_report_metrics(experience.id)
             .unwrap()
             .unwrap()
+            .lifetime
             .pending,
         4
     );
@@ -108,7 +109,8 @@ fn original_completion_survives_retry_reopen_and_derives_lifetime_metrics() {
         workspace
             .read_report_metrics(experience.id)
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .lifetime,
         ReportMetrics {
             usage: 4,
             success: 1,
@@ -122,8 +124,8 @@ fn original_completion_survives_retry_reopen_and_derives_lifetime_metrics() {
         .list_experiences(ManagementQuery::default())
         .unwrap()
         .items[0];
-    assert_eq!(row.report_metrics.usage, 4);
-    assert_eq!(row.report_metrics.success, 1);
+    assert_eq!(row.report_metrics.lifetime.usage, 4);
+    assert_eq!(row.report_metrics.lifetime.success, 1);
     assert!(
         workspace
             .read_report(reports[3].id)
@@ -437,6 +439,7 @@ fn uncertain_publication_rolls_forward_one_start_before_any_reader_or_retry() {
             .read_report_metrics(experience.id)
             .unwrap()
             .unwrap()
+            .lifetime
             .usage,
         1
     );
@@ -445,6 +448,7 @@ fn uncertain_publication_rolls_forward_one_start_before_any_reader_or_retry() {
             .read_report_metrics(experience.id)
             .unwrap()
             .unwrap()
+            .lifetime
             .success,
         1
     );
@@ -498,6 +502,7 @@ fn invalid_start_and_failed_commit_add_no_application_and_pages_filter_all_decla
     workspace.start_report("second", other).unwrap();
     let third = workspace.start_report("third", input).unwrap().value;
     let query = ReportQuery {
+        statistics_group: None,
         agent: Some("analysis-agent".into()),
         task: Some("compiler-identification".into()),
         session: Some("analysis-1".into()),

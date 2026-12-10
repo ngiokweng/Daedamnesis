@@ -32,7 +32,7 @@ test('human review preserves the Agent failure and exposes honest linked diagnos
   await page.reload();
   await page.getByRole('button', { name: /Identify runtime from imports/ }).click();
   await expect(detail.getByText('Human analyst', { exact: true })).toBeVisible();
-  const metrics = host.cli('--workspace', path, 'report', 'metrics', experience.id).result;
+  const metrics = host.cli('--workspace', path, 'report', 'metrics', experience.id).result.lifetime;
   expect(metrics).toMatchObject({ usage: 1, failure: 1, success: 0 });
   const saved = host.cli('--workspace', path, 'report', 'read', report.id).result;
   expect(saved.report.completion.outcome).toBe('failure');
