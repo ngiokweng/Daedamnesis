@@ -17,6 +17,8 @@ use serde_json::json;
 
 use crate::{RegistryError, WorkspaceRegistry};
 
+mod lifecycle;
+
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 
 /// Builds the HTTP adapter with an explicit registry; all knowledge operations use the core.
@@ -35,6 +37,10 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
         .route(
             "/api/workspaces/{name}/experiences/{id}",
             get(experience_detail),
+        )
+        .route(
+            "/api/workspaces/{name}/experiences/{id}/lifecycle",
+            post(lifecycle::transition),
         )
         .fallback(get(asset))
         .with_state(Arc::new(registry))

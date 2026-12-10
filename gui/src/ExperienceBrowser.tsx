@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { get } from './api';
 import { ExperienceDetails, SystemTime } from './ExperienceDetails';
+import { LifecycleControls } from './LifecycleControls';
 import { experiencesUrl, type CurrentExperience, type ManagementPage } from './experiences';
 
 type Filters = { search: string; lifecycle: string; sort: string; pageSize: string };
@@ -17,6 +18,7 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
   const [current, setCurrent] = useState<CurrentExperience>();
   const [detailError, setDetailError] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [listRefresh, setListRefresh] = useState(0);
   const inspector = useRef<HTMLElement>(null);
   useEffect(() => {
     const abort = new AbortController();
@@ -30,7 +32,7 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
       setLoading(false);
     }).catch(error => { if (!abort.signal.aborted) { setError(error.message); setLoading(false); } });
     return () => abort.abort();
-  }, [workspace, query, refresh]);
+  }, [workspace, query, refresh, listRefresh]);
   useEffect(() => {
     if (!selected) return;
     const abort = new AbortController();
@@ -85,6 +87,7 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
           {selected && !current && !detailError && <p>Opening Experience…</p>}
           {detailError && <p role="alert" className="error">{detailError}</p>}
           {current && <ExperienceDetails current={current} />}
+          {current && <LifecycleControls key={current.experience.id} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
         </aside>
       </div>
     </div>
