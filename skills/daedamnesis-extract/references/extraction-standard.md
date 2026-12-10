@@ -17,6 +17,7 @@ Produce one JSON object per proposed Experience:
 ```json
 {
   "experience": {
+    "title": "Trace statically imported PE APIs through wrappers",
     "content": "## Problem or observation\nLocate uses of a statically imported API in a PE binary.\n\n## Conclusion or method\nFind the API's import entry, follow its code references, and inspect any intervening wrappers before interpreting the calling code.\n\n## Limitations\nDynamically resolved APIs and obfuscated dispatch require additional analysis.",
     "applicability": {
       "facets": {
@@ -37,13 +38,15 @@ Produce one JSON object per proposed Experience:
 
 The outer object is an extraction interchange format, not input to `ddm admit`. Its three fields are required:
 
-- `experience`: exactly `content`, `applicability`, and `tags`, as illustrated above. It has no assigned Experience identity or review declaration.
+- `experience`: exactly `title`, `content`, `applicability`, and `tags`, as illustrated above. It has no assigned Experience identity or review declaration.
 - `bundles`: zero or more new Bundle metadata drafts using the shape below. They are associated with this proposed Experience and do not contain assigned Bundle identities.
 - `bundle_references`: zero or more existing exact `{"id": "Bundle UUID", "version": "published version"}` references, read from the library rather than invented.
 
 Keep review information and command inputs separate from this draft. Empty Bundle arrays are valid. Do not add source-evidence fields, similarity scores, search reports, lifecycle state, or storage-generated history to the draft.
 
 ### Experience content and applicability
+
+Every draft and admission requires a nonblank, recognizable `title` identifying the method or conclusion. The title is an independent field, not a replacement for the complete content.
 
 Use these Markdown headings inside the nonblank `content` string:
 
@@ -141,11 +144,12 @@ There is no additional requirement to record an empty search or an indeterminate
 
 Before execution, discover the installed input shapes with `ddm help --json`. Send exactly one command-specific JSON object to each command's stdin. The extraction wrapper, Markdown fences, explanatory prose, and fields for other commands are not part of those objects.
 
-For a new admission, take `content`, `applicability`, and `tags` directly from the reviewed `experience` draft, then add a fresh `request_id` and the truthful `review` declaration. For example:
+For a new admission, take `title`, `content`, `applicability`, and `tags` directly from the reviewed `experience` draft, then add a fresh `request_id` and the truthful `review` declaration. For example:
 
 ```json
 {
   "request_id": "extract-import-tracing-admit-001",
+  "title": "Trace statically imported PE APIs through wrappers",
   "content": "## Problem or observation\nLocate uses of a statically imported API in a PE binary.\n\n## Conclusion or method\nFind the API's import entry, follow its code references, and inspect any intervening wrappers before interpreting the calling code.\n\n## Limitations\nDynamically resolved APIs and obfuscated dispatch require additional analysis.",
   "applicability": {
     "facets": {"domain": "executable", "platform": "windows", "format": "pe", "toolchain": "disassembler", "stage": "static_analysis"},
@@ -160,7 +164,7 @@ Use `"human"` only after actual human review. The other admissible declaration i
 
 ### Bundle publication and association
 
-For knowledge without a reusable tool, keep both draft Bundle arrays empty, admit the reviewed Experience, and finish without publication or pin maintenance. Admission creates no Bundle pins, including when the extraction draft contains Bundle metadata or references.
+For knowledge without a reusable tool, keep both draft Bundle arrays empty, admit the reviewed Experience, and finish without publication or pin maintenance. CLI `admit` creates no Bundle pins, including when the extraction draft contains Bundle metadata or references. The GUI/shared-core admission can validate initial pins in the admission itself; preserve the same actual originating-analysis review in either interface.
 
 For a new tool, send only its metadata plus a fresh `request_id` to `bundle create`. For the illustrative package above, the command-specific object is:
 
@@ -208,7 +212,7 @@ After the reviewed Admission shown above, use its returned `result.experience.id
 
 Placeholder values above must be replaced, not submitted literally. Check the pin result, then `read EXPERIENCE_ID` to verify `result.experience.bundle_references`; read each exact reference with `bundle read` to obtain its external Usage Contract. These commands publish and associate metadata; they do not execute the illustrative package.
 
-When adding a tool to an existing Experience, start with its current read's `bundle_references`, retain every other applicable reference, and include the new reference in the complete `references` array. Sending only the new reference replaces the old set. An explicit empty array removes all pins; an unchanged set succeeds without creating a Revision Record or changing the state token. Unknown versions and stale requests leave the pins unchanged. After `stale_state`, reread and reconsider the entire intended set with a new request identifier.
+When adding a tool to an existing Experience, start with its current read's `bundle_references`, retain every other applicable reference, and include the new reference in the complete `references` array. Sending only the new reference replaces the old set. An explicit empty array removes all pins; a changed exact pin set starts a new statistics group. Reordering, repeating, or resubmitting the same pins does not create a Revision Record, change the state token, or reset the group. Unknown versions and stale requests leave the pins unchanged. After `stale_state`, reread and reconsider the entire intended set with a new request identifier.
 
 Publish a new version of the same external package through `bundle publish`, using its existing identity and the complete metadata for that version. For example:
 
@@ -235,7 +239,7 @@ Use these existing commands for comparison outcomes:
 | Intent | Executable operation |
 | --- | --- |
 | Reuse | No knowledge mutation; retain the selected Experience identity. |
-| Merge or correct content | `update-content`, with current `expected_state`, a fresh `request_id`, complete replacement content, and a meaningful `revision`. |
+| Merge or correct content | `update-content`, with current `expected_state`, a fresh `request_id`, complete replacement content, and explicit `change` classification. |
 | Replace obsolete knowledge | `admit` for the replacement, then `lifecycle` for the old identity with a current state token, target state, and reasoned `revision`. |
 | Retain distinct knowledge | `admit` for the new Experience. |
 | Record contradictory conclusions | `admit` when needed, current reads of both identities, then `declare-conflict` with both state tokens and a nonblank reason. |
@@ -248,15 +252,27 @@ For complementary or corrected knowledge within unchanged Applicability, send a 
   "experience_id": "EXISTING_EXPERIENCE_UUID",
   "expected_state": "STATE_TOKEN_FROM_CURRENT_READ",
   "content": "## Problem or observation\nTrace a PE import call.\n\n## Conclusion or method\nFollow import references, then inspect each wrapper's arguments before interpreting the caller.\n\n## Limitations\nRequires an available import table; dynamically resolved APIs need separate analysis.",
-  "revision": {
+  "change": {"meaningful_revision": {
     "reason": "Complement the existing method with argument inspection within the same Applicability.",
     "summary": "Improve the existing import-tracing method.",
     "triggering_feedback": null
-  }
+  }}
 }
 ```
 
-This retains the Experience identity, Applicability, tags, and Bundle pins. Inspect `history` with `{"experience_id":"EXISTING_EXPERIENCE_UUID"}` for its bounded Revision Records and retained snapshots; use `snapshot` to inspect a retained pre-change state before any `recover-snapshot` operation. The existing history limits are eight revisions and two stable snapshots, not permanent storage of every edit.
+`update-content` always requires an explicit `change`: `"textual_correction"` for wording, formatting, or typo corrections preserving meaning, or `{"meaningful_revision":{"reason":"...","summary":"...","triggering_feedback":null}}` for a changed method. Omitting `change`, using null, or supplying the old `revision` field is invalid.
+
+This retains the Experience identity, title, Applicability, tags, and Bundle pins. Inspect `history` with `{"experience_id":"EXISTING_EXPERIENCE_UUID"}` for its bounded Revision Records and retained snapshots; use `snapshot` to inspect a retained pre-change state before any `recover-snapshot` operation. The existing history limits are eight revisions and two stable snapshots, not permanent storage of every edit. Reports separately retain the actual selected Application Snapshot beyond ordinary history pruning.
+
+### Content meaning and statistics groups
+
+The maintenance caller must classify changed body or free-text Applicability conditions explicitly as textual correction or meaningful revision. GUI/shared-core general edits support title, body, Applicability, and tags independently; title/tags-only edits need no text-change declaration. CLI `update-content` changes the body only. Use the general editor for other fields, or report a CLI limitation rather than editing stored files.
+
+An actual meaningful method or condition change starts a fresh statistics group. Structured Applicability facet changes require meaningful revision context, and changed exact Bundle pins always start a fresh group; a textual-correction declaration cannot bypass either rule. Title, tags, formatting, and typo corrections preserve the group. An unchanged body or canonical pin set does not reset it. Lifecycle changes preserve the group. Snapshot recovery that changes method, conditions, facets, or pins starts a fresh group rather than reviving the old group's results.
+
+Exact content identity and statistics group are separate: a textual correction may change `content_id` while preserving the group. Each Agent Report keeps its originally selected content and group, so late completion or correction does not credit a revised method. Lifetime metrics retain all applications; current-group metrics describe only the current meaningful content.
+
+### Lifecycle and conflicts
 
 For supersession, admit the reviewed replacement and complete and read back any required exact Bundle pins first. If any command fails, keep the old Experience usable while resolving the failure; continue with the returned replacement identity rather than admitting another copy. Then read the old Experience again and send `ddm lifecycle` a reasoned transition such as:
 
@@ -291,7 +307,7 @@ For contradictory conclusions under the same Applicability, preserve both Experi
 
 The declaration preserves both contents and lifecycle states and exposes the disagreement in subsequent retrieval. It does not select a winning conclusion.
 
-The CLI has no general operation that replaces an Experience's content, Applicability, and tags together. `update-content` changes only content. `narrow-applicability` additionally requires strict narrowing and confirmed or reclassified applicability-mismatch Feedback; an extraction comparison is not such Feedback. Do not fabricate Feedback, change metadata by editing stored files, or describe an unsupported change as a successful merge. Choose a supported outcome that preserves the knowledge's applicability, or report the unsupported part for resolution.
+`narrow-applicability` requires strict narrowing and confirmed or reclassified applicability-mismatch Feedback; an extraction comparison is not such Feedback. Do not fabricate Feedback or describe an unsupported change as a successful merge. Choose a supported outcome that preserves the knowledge's applicability, use the general editor for an authorized field change, or report the unsupported part for resolution.
 
 Meaningful revision reasons and summaries must be nonblank and at most 1024 bytes each. `triggering_feedback` may be null for ordinary content or lifecycle maintenance. If provided, it must reference a qualifying actual report belonging to that Experience. An extraction comparison alone is not a usage report. `split-experience` is for diagnosed, reviewed splitting under its own Feedback requirements; it is not required for ordinary coexistence through admission.
 
@@ -299,8 +315,10 @@ Read and inspect the `ok` result after every command. These sequences are not on
 
 ## Continuing quality
 
-Later application supplies contextual Feedback. Partial applicability or reference value can still be helpful; describe the useful part and the boundary in the observation. Repeated non-applicability prompts diagnosis: retrieval, applicability, content, and Bundle problems need different corrections. Unhelpful counts alone do not establish that the knowledge is wrong.
+When comparison turns into actual application, follow `daedamnesis-use`: confirm `report start` for the selected content/group, one-sentence reason, Agent/task/session identities, and unique request ID before applying; preserve the report ID. The applying AI agent judges use and outcome. Complete that report with simple success, linked failure Feedback, cancelled, or inconclusive. Pending has no inferred timeout. Retry uncertain operations with the same identity and payload; pause an unconfirmed application and keep storage errors separate from Experience failure. A changed completed outcome uses `report correct` on that same report with the reporting Agent's identity and a required reason; Failure corrections require linked Feedback and preserve earlier declarations.
+
+Comparison or a retrieval omission/inappropriate candidate that was never applied can produce standalone diagnostic Feedback without declaring application or increasing usage. Preserve real Retrieval Traces and observed context; report missing evidence honestly. Simple success needs no Helpful Feedback or invented category. Repeated non-applicability prompts diagnosis: retrieval, applicability, content, and Bundle problems need different corrections. Counts alone do not establish that the knowledge is wrong.
 
 Diagnose Feedback against its original Retrieval Trace and observed analysis outcome. Confirm or reclassify only with supporting evidence; leave the diagnosis unresolved when evidence is insufficient. Another candidate ranking higher after removing the current Experience does not by itself establish retrieval failure.
 
-Feedback and triage do not themselves change Experience content, Applicability, lifecycle, Bundle pins, or retrieval rules. The agent makes explicit maintenance decisions under the existing revision and recovery requirements.
+Human interpretations and triage preserve the applying Agent's original claim separately; they cannot overwrite its reported outcome. Feedback and triage do not themselves change Experience content, Applicability, lifecycle, Bundle pins, or retrieval rules. The agent makes explicit maintenance decisions under the existing revision and recovery requirements; no lifecycle change is automatic.
