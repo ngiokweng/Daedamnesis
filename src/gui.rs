@@ -1,6 +1,7 @@
 //! Loopback HTTP adapter and embedded browser assets for the shared application core.
 
 mod bundles;
+mod report_activity;
 mod reports;
 
 use std::io::{self, Write};
@@ -28,6 +29,7 @@ static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .merge(reports::routes())
+        .merge(report_activity::routes())
         .merge(bundles::routes())
         .merge(editing::routes())
         .route("/api/workspaces", get(list_workspaces))

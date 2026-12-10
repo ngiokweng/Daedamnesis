@@ -8,6 +8,8 @@
 .report-table .item-title { text-align: start; white-space: normal; }
 .report-number { color: var(--muted); font-weight: 400; }
 .report-inspector dd, .report-inspector p { overflow-wrap: anywhere; }
+.report-live-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin-block-start: 1rem; }
+.report-live-controls span { color: var(--muted); }
 @container (width < 600px) {
   .report-table table, .report-table tbody, .report-table tr, .report-table th, .report-table td { display: block; }
   .report-table thead { display: none; }
