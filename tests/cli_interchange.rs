@@ -277,7 +277,7 @@ fn import_preserves_local_tokens_and_replay_but_never_accepts_foreign_authority(
             original.id,
             imported.state_token,
             "Locally corrected relocation method".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap()
         .value;

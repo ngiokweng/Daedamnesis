@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::{RegistryError, WorkspaceRegistry};
 
+mod editing;
 mod lifecycle;
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
@@ -25,6 +26,7 @@ static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .merge(reports::routes())
+        .merge(editing::routes())
         .route("/api/workspaces", get(list_workspaces))
         .route("/api/workspaces/initialize", post(initialize_workspace))
         .route("/api/workspaces/register", post(register_workspace))

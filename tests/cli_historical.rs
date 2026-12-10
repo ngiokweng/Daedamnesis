@@ -77,7 +77,7 @@ fn full_read_preserves_original_result_and_discloses_revision_and_retirement_aft
             Some(&json!({
                 "request_id":format!("revision-{index}"), "experience_id":id,
                 "expected_state":current["state_token"], "content":format!("Corrected import guidance {index}"),
-                "revision":{"reason":"Correct method", "summary":"Revise guidance", "triggering_feedback":null}
+                "change":{"meaningful_revision":{"reason":"Correct method", "summary":"Revise guidance", "triggering_feedback":null}}
             })),
         );
     }
