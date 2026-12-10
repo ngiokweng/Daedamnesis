@@ -203,4 +203,74 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
         page["result"]["items"][0]["report_metrics"],
         metrics["result"]
     );
+    let mut input: ReportStart = serde_json::from_value({
+        let mut start = input.clone();
+        start.as_object_mut().unwrap().remove("request_id");
+        start
+    })
+    .unwrap();
+    input.reason = "Failure requiring review".into();
+    let failed = workspace
+        .start_report("http-failed-start", input)
+        .unwrap()
+        .value;
+    let route = format!("/api/workspaces/alpha/reports/{}/complete", failed.id);
+    let request = json!({"request_id":"http-failure","outcome":"failure","feedback":{"analysis_context":"Packed PE","initial_category":"experience_content_error","observation":"Compiler mismatch","trace_id":null,"external_result":null}});
+    let (header, completion) = complete(address, &route, &request);
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}: {completion}");
+    assert_eq!(
+        complete(address, &route, &request).1["result"]["replayed"],
+        true
+    );
+    let feedback_id = completion["result"]["value"]["completion"]["feedback_id"]
+        .as_str()
+        .unwrap();
+    let triage =
+        json!({"request_id":"http-triage","triage":{"unresolved":{"reason":"Need reproduction"}}});
+    let triage_route = format!("/api/workspaces/alpha/feedback/{feedback_id}/triage");
+    assert!(
+        complete(address, &triage_route, &triage)
+            .0
+            .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        complete(address, &triage_route.replace("/alpha/", "/beta/"), &triage)
+            .0
+            .starts_with("HTTP/1.1 404")
+    );
+    let review = json!({"request_id":"http-review","reviewer":"Human analyst","interpretation":"Evidence insufficient"});
+    let route = format!(
+        "/api/workspaces/alpha/reports/{}/interpretations",
+        failed.id
+    );
+    assert!(
+        complete(address, &route, &review)
+            .0
+            .starts_with("HTTP/1.1 200")
+    );
+    assert_eq!(
+        complete(address, &route, &review).1["result"]["replayed"],
+        true
+    );
+    let detail = get(
+        address,
+        &format!("/api/workspaces/alpha/reports/{}", failed.id),
+    )
+    .1;
+    assert_eq!(
+        detail["result"]["linked_feedback"][0]["feedback"]["triage"],
+        triage["triage"]
+    );
+    assert_eq!(detail["result"]["linked_feedback"][0]["trace"], Value::Null);
+    assert_eq!(
+        detail["result"]["report"]["completion"]["outcome"],
+        "failure"
+    );
+    assert_eq!(
+        detail["result"]["report"]["interpretations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

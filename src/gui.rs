@@ -3,6 +3,7 @@
 mod bundles;
 mod report_activity;
 mod reports;
+mod review;
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -29,6 +30,7 @@ static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .merge(reports::routes())
+        .merge(review::routes())
         .merge(report_activity::routes())
         .merge(bundles::routes())
         .merge(editing::routes())
