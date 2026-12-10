@@ -4,7 +4,7 @@ use std::{io, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::Path,
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -35,14 +35,9 @@ struct AdmissionInput {
 }
 
 async fn admit(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
     input: Result<Json<AdmissionInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return super::registry_error(error),
-    };
     let result = (|| {
         let Json(input) = input
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.body_text()))?;
@@ -75,14 +70,10 @@ struct EditInput {
 }
 
 async fn edit(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<EditInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return super::registry_error(error),
-    };
     let result = (|| {
         let Json(input) = input
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.body_text()))?;

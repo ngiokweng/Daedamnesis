@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::Path,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -24,14 +24,7 @@ pub(super) fn routes() -> Router<Arc<WorkspaceRegistry>> {
         )
 }
 
-async fn list(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
-) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return super::registry_error(error),
-    };
+async fn list(super::SelectedWorkspace(context): super::SelectedWorkspace) -> Response {
     match Workspace::open(&context.path).and_then(|workspace| workspace.list_bundle_versions()) {
         Ok(result) => {
             Json(json!({"ok":true,"workspace":context.path,"result":result})).into_response()
@@ -50,14 +43,10 @@ struct PinsInput {
 }
 
 async fn save_pins(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<PinsInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return super::registry_error(error),
-    };
     let result = (|| {
         let Json(input) = input
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.body_text()))?;

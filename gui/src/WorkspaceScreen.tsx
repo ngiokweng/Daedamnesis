@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { get, type WorkspaceContext } from './api';
+import { get, workspaceUrl, type WorkspaceContext } from './api';
 import { ExperienceBrowser } from './ExperienceBrowser';
 import { ReportBrowser } from './ReportBrowser';
 import './experiences.css';
@@ -14,7 +14,13 @@ export function WorkspaceScreen({ name }: { name: string }) {
     document.title = `${reports ? 'Agent Reports · ' : ''}${name} · Daedamnesis`;
     setContext(undefined);
     setError('');
-    get<WorkspaceContext>(`/api/workspaces/${encodeURIComponent(name)}/context`, abort.signal).then(setContext).catch(error => {
+    get<WorkspaceContext>(`/api/workspaces/${encodeURIComponent(name)}/context`, abort.signal).then(context => {
+      if (abort.signal.aborted) return;
+      const url = new URL(location.href);
+      url.searchParams.set('path', context.path);
+      history.replaceState(null, '', url);
+      setContext(context);
+    }).catch(error => {
       if (!abort.signal.aborted) setError(error.message);
     });
     return () => abort.abort();
@@ -23,7 +29,7 @@ export function WorkspaceScreen({ name }: { name: string }) {
   return <div className="workbench">
     <aside className="sidebar">
       <p className="eyebrow">WORKSPACE</p><strong className="sidebar-name">{name}</strong>
-      <nav aria-label="Workspace"><a href={`/workspace?${new URLSearchParams({ workspace: name })}`} aria-current={!reports ? 'page' : undefined}>Experiences</a><a href={`/workspace?${new URLSearchParams({ workspace: name, view: 'reports' })}`} aria-current={reports ? 'page' : undefined}>Agent Reports</a><a href="/">Switch workspace</a></nav>
+      <nav aria-label="Workspace"><a href={workspaceUrl(name)} aria-current={!reports ? 'page' : undefined}>Experiences</a><a href={`${workspaceUrl(name)}&view=reports`} aria-current={reports ? 'page' : undefined}>Agent Reports</a><a href="/">Switch workspace</a></nav>
       <p className="sidebar-foot">Shared Rust core<br />Local workspace storage</p>
     </aside>
     <main className="workspace-main">

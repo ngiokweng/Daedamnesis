@@ -33,7 +33,7 @@ export function WorkspaceChooser() {
     setOperationError('');
     try {
       const context = await mutate<WorkspaceContext>(`/api/workspaces/${mode}`, 'POST', { name, path });
-      location.assign(workspaceUrl(context.name));
+      location.assign(workspaceUrl(context.name, context.path));
     } catch (error) {
       setOperationError((error as Error).message);
       setBusy(false);
@@ -81,7 +81,7 @@ export function WorkspaceChooser() {
       <div className="workspace-grid">
         {listing.workspaces.map(workspace => <article className="workspace-card" key={workspace.name}>
           <div className="card-top"><span className="workspace-symbol" aria-hidden="true">W</span>{workspace.current && <span className="badge">CLI saved selection</span>}</div>
-          <h2><a href={workspaceUrl(workspace.name)} aria-label={`Open ${workspace.name}`}>{workspace.name}<span aria-hidden="true"> →</span></a></h2>
+          <h2><a href={workspaceUrl(workspace.name, workspace.path)} aria-label={`Open ${workspace.name}`}>{workspace.name}<span aria-hidden="true"> →</span></a></h2>
           <p>Registered local workspace</p>
           <code className="workspace-path">{workspace.path}</code>
           {removing === workspace.name ? <div className="unregister-confirmation">

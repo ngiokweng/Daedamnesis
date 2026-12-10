@@ -1,10 +1,10 @@
 //! Explicit-workspace adapters for independent review of retained report diagnostics.
 
-use super::{knowledge_error, registry_error};
+use super::knowledge_error;
 use crate::*;
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::Path,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -38,14 +38,10 @@ struct TriageInput {
 }
 
 async fn interpret(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<InterpretationInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = (|| {
         let id = ReportId::parse_str(&id).map_err(|_| invalid("invalid Agent Report identity"))?;
         let Json(input) = input.map_err(|e| invalid(e.body_text()))?;
@@ -67,14 +63,10 @@ async fn interpret(
 }
 
 async fn triage(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
     input: Result<Json<TriageInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = (|| {
         let id = FeedbackId::parse_str(&id).map_err(|_| invalid("invalid Feedback identity"))?;
         let Json(input) = input.map_err(|e| invalid(e.body_text()))?;
@@ -93,13 +85,9 @@ async fn triage(
 }
 
 async fn diagnostics(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    super::SelectedWorkspace(context): super::SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(c) => c,
-        Err(e) => return registry_error(e),
-    };
     let result = (|| {
         let id = FeedbackId::parse_str(&id).map_err(|_| invalid("invalid Feedback identity"))?;
         Workspace::open(&context.path)?

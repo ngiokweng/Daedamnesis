@@ -60,14 +60,9 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
 }
 
 async fn list_experiences(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
+    SelectedWorkspace(context): SelectedWorkspace,
     query: Result<Query<crate::ManagementQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return registry_error(error),
-    };
     let query = match query {
         Ok(Query(query)) => query,
         Err(error) => {
@@ -88,13 +83,9 @@ async fn list_experiences(
 }
 
 async fn experience_detail(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path((name, id)): Path<(String, String)>,
+    SelectedWorkspace(context): SelectedWorkspace,
+    Path((_name, id)): Path<(String, String)>,
 ) -> Response {
-    let context = match registry.open(&name) {
-        Ok(context) => context,
-        Err(error) => return registry_error(error),
-    };
     let result = crate::ExperienceId::parse_str(&id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Experience identity"))
         .and_then(|id| crate::Workspace::open(&context.path)?.read_current(id))
@@ -168,15 +159,47 @@ async fn list_workspaces(State(registry): State<Arc<WorkspaceRegistry>>) -> Resp
     }
 }
 
-async fn workspace_context(
-    State(registry): State<Arc<WorkspaceRegistry>>,
-    Path(name): Path<String>,
-) -> Response {
-    match registry.open(&name) {
-        Ok(context) => {
-            Json(json!({"ok": true, "workspace": context.path, "result": context})).into_response()
-        }
-        Err(error) => registry_error(error),
+async fn workspace_context(SelectedWorkspace(context): SelectedWorkspace) -> Response {
+    workspace_result(Ok(context))
+}
+
+/// Resolves a request's registration once and rejects a changed window selection before core access.
+struct SelectedWorkspace(crate::WorkspaceContext);
+
+impl axum::extract::FromRequestParts<Arc<WorkspaceRegistry>> for SelectedWorkspace {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        registry: &Arc<WorkspaceRegistry>,
+    ) -> Result<Self, Self::Rejection> {
+        let Path(parameters) =
+            Path::<std::collections::HashMap<String, String>>::from_request_parts(parts, registry)
+                .await
+                .map_err(IntoResponse::into_response)?;
+        // JSON escapes keep Windows and Unicode paths valid in the ASCII HTTP header boundary.
+        let expected = parts
+            .headers
+            .get("x-daedamnesis-workspace")
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|value| serde_json::from_str::<std::path::PathBuf>(value).ok())
+                    .ok_or_else(|| {
+                        registry_error(RegistryError {
+                            code: "invalid_input",
+                            exit: 2,
+                            message: "Invalid selected workspace path.".into(),
+                        })
+                    })
+            })
+            .transpose()?;
+        let context = registry
+            .open_bound(&parameters["name"], expected.as_deref())
+            .map_err(registry_error)?;
+        // Handlers use this captured path, even if another window changes the alias afterward.
+        Ok(Self(context))
     }
 }
 
@@ -184,7 +207,7 @@ fn registry_error(error: RegistryError) -> Response {
     let status = match error.code {
         "not_found" => StatusCode::NOT_FOUND,
         "invalid_input" | "invalid_workspace" => StatusCode::BAD_REQUEST,
-        "already_exists" => StatusCode::CONFLICT,
+        "already_exists" | "workspace_changed" => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({"ok": false, "workspace": null, "error": {"code": error.code, "message": error.message}}))).into_response()
