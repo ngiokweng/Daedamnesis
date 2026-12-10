@@ -2,7 +2,10 @@
 
 use crate::*;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+};
 
 /// One persisted declaration change, committed atomically with its report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +30,66 @@ pub struct ReportLivePage {
     pub new_activity: usize,
     /// Current matching report with the most recent declaration, for explicit following.
     pub latest_report_id: Option<ReportId>,
+}
+
+// Imported reports retain their original event sequences. Assign local observation order without
+// rewriting portable evidence; otherwise an old foreign sequence can hide behind an existing cursor.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityIndex {
+    cursor: u64,
+    observations: BTreeMap<String, u64>,
+}
+
+fn event_key(report: &AgentReport, event: &ReportActivity) -> String {
+    format!("{}/{}", report.id, event.sequence)
+}
+
+impl WorkspaceSession {
+    fn observe_report_activity(&self, reports: &[AgentReport]) -> io::Result<ActivityIndex> {
+        let path = self
+            .experiences
+            .parent()
+            .unwrap()
+            .join(".report-activity-index.json");
+        let mut index: ActivityIndex = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => ActivityIndex::default(),
+            Err(error) => return Err(error),
+        };
+        let revisions: BTreeSet<_> = index.observations.values().copied().collect();
+        if revisions.len() != index.observations.len()
+            || revisions.contains(&0)
+            || revisions.last().copied().unwrap_or(0) != index.cursor
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid local report activity index",
+            ));
+        }
+        let mut unseen = Vec::new();
+        for report in reports {
+            report.validate_activity()?;
+            for event in &report.activity {
+                let key = event_key(report, event);
+                if !index.observations.contains_key(&key) {
+                    unseen.push((event.sequence, report.id, key));
+                }
+            }
+        }
+        unseen.sort();
+        if !unseen.is_empty() {
+            for (_, _, key) in unseen {
+                index.cursor = index
+                    .cursor
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("local report activity cursor exhausted"))?;
+                index.observations.insert(key, index.cursor);
+            }
+            crate::atomic_json::write(&path, &index, crate::atomic_json::Publication::Replace)?;
+        }
+        Ok(index)
+    }
 }
 
 impl AgentReport {
@@ -76,11 +139,8 @@ impl Workspace {
         }
         let session = self.session()?;
         let reports = session.stored_reports()?;
-        let activity_cursor = reports
-            .iter()
-            .map(|r| r.activity_sequence)
-            .max()
-            .unwrap_or(0);
+        let index = session.observe_report_activity(&reports)?;
+        let activity_cursor = index.cursor;
         let cursor = view_cursor.unwrap_or(activity_cursor);
         if cursor > activity_cursor {
             return Err(io::Error::new(
@@ -98,9 +158,8 @@ impl Workspace {
         let mut latest = None;
         let mut history = Vec::new();
         for mut report in reports.into_iter().filter(matches_identity) {
-            report.validate_activity()?;
             for event in &report.activity {
-                if event.sequence > cursor
+                if index.observations[&event_key(&report, event)] > cursor
                     && query.status.is_none_or(|status| {
                         event.status == status || event.previous_status == Some(status)
                     })
@@ -109,12 +168,20 @@ impl Workspace {
                 }
             }
             if query.status.is_none_or(|v| v == report.status) {
-                let candidate = (report.activity_sequence, report.id);
+                let candidate = (
+                    index.observations[&event_key(&report, report.activity.last().unwrap())],
+                    report.id,
+                );
                 if latest.is_none_or(|v| candidate > v) {
                     latest = Some(candidate);
                 }
             }
-            let Some(event) = report.activity.iter().rev().find(|e| e.sequence <= cursor) else {
+            let Some(event) = report
+                .activity
+                .iter()
+                .rev()
+                .find(|e| index.observations[&event_key(&report, e)] <= cursor)
+            else {
                 continue;
             };
             if !query.status.is_none_or(|v| v == event.status) {
@@ -122,13 +189,17 @@ impl Workspace {
             }
             report.status = event.status;
             report.activity_sequence = event.sequence;
-            report.activity.retain(|e| e.sequence <= cursor);
+            let historical_sequence = event.sequence;
+            let observed_sequence = index.observations[&event_key(&report, event)];
+            report
+                .activity
+                .retain(|e| e.sequence <= historical_sequence);
             if report.activity.len() == 1 {
                 report.completion = None;
             }
-            history.push(report);
+            history.push((observed_sequence, report));
         }
-        history.sort_by(|a, b| (b.activity_sequence, b.id).cmp(&(a.activity_sequence, a.id)));
+        history.sort_by(|a, b| (b.0, b.1.id).cmp(&(a.0, a.1.id)));
         let total = history.len();
         Ok(ReportLivePage {
             page: ReportPage {
@@ -136,6 +207,7 @@ impl Workspace {
                     .into_iter()
                     .skip(query.offset)
                     .take(query.page_size)
+                    .map(|(_, report)| report)
                     .collect(),
                 total,
                 offset: query.offset,

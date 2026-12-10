@@ -158,3 +158,73 @@ fn completion_activity_counts_departures_and_preserves_the_pending_reading_view(
     assert_eq!(reopened.page.items[0].status, ReportStatus::Success);
     assert!(reopened.activity_cursor > initial.activity_cursor);
 }
+
+#[test]
+fn imported_earlier_sequences_are_new_local_activity_without_changing_portable_reports() {
+    fn start(workspace: &Workspace, request: &str) -> AgentReport {
+        let experience = workspace
+            .admit(
+                ExperienceDraft {
+                    title: request.into(),
+                    content: "Inspect imports".into(),
+                    applicability: Applicability::default(),
+                    tags: vec![],
+                },
+                Review::Human,
+            )
+            .unwrap();
+        let selection = workspace
+            .read_application_selection(experience.id)
+            .unwrap()
+            .unwrap();
+        workspace
+            .start_report(
+                request,
+                ReportStart {
+                    selection: ApplicationSelectionReference::Current {
+                        experience_id: experience.id,
+                        content_id: selection.content_id,
+                        statistics_group: selection.statistics_group,
+                    },
+                    reason: "Identify runtime".into(),
+                    agent: "agent".into(),
+                    task: "task".into(),
+                    session: "session".into(),
+                },
+            )
+            .unwrap()
+            .value
+    }
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    start(&workspace, "local-one");
+    start(&workspace, "local-two");
+    let initial = workspace
+        .poll_reports(ReportQuery::default(), None)
+        .unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(foreign.path()).unwrap();
+    let imported = start(&source, "imported");
+    assert!(imported.activity_sequence < initial.activity_cursor);
+    let archive = source.export().unwrap();
+    workspace.import(&archive).unwrap();
+    let observed = workspace
+        .poll_reports(ReportQuery::default(), Some(initial.activity_cursor))
+        .unwrap();
+    assert_eq!(observed.new_activity, 1);
+    assert_eq!(observed.page.total, 2);
+    assert_eq!(observed.latest_report_id, Some(imported.id));
+    assert!(observed.activity_cursor > initial.activity_cursor);
+    assert_eq!(
+        workspace.read_report(imported.id).unwrap().unwrap().report,
+        imported
+    );
+    workspace.import(&archive).unwrap();
+    let repeated = Workspace::open(local.path())
+        .unwrap()
+        .poll_reports(ReportQuery::default(), Some(observed.activity_cursor))
+        .unwrap();
+    assert_eq!(repeated.new_activity, 0);
+    assert_eq!(repeated.activity_cursor, observed.activity_cursor);
+    assert_eq!(repeated.page.total, 3);
+}

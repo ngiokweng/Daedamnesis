@@ -58,9 +58,11 @@ test('completion activity crosses status filters without replacing the report be
   const experience = host.cliInput(['--workspace', path, 'admit'], { title: 'Completion evidence', content: `Preserved method\n${'Inspect the preserved runtime.\n'.repeat(80)}`, applicability: { facets: {}, conditions: [] }, tags: [], review: 'human' }).result.experience;
   const selection = host.cli('--workspace', path, 'report', 'selection', experience.id).result;
   let oldest: any;
+  let newest: any;
   for (let index = 0; index < 26; index++) {
     const report = host.cliInput(['--workspace', path, 'report', 'start'], { request_id: `completion/${index}`, selection: { source: 'current', experience_id: experience.id, content_id: selection.content_id, statistics_group: selection.statistics_group }, reason: `Completion application ${index}`, agent: 'completion-agent', task: 'completion-task', session: 'completion-session' }).result.report;
     if (index === 0) oldest = report;
+    if (index === 25) newest = report;
   }
   await page.goto(`${host.url}workspace?workspace=alpha&view=reports&experience_id=${experience.id}`);
   await expect(page.getByLabel('Experience identity')).toHaveValue(experience.id);
@@ -95,4 +97,11 @@ test('completion activity crosses status filters without replacing the report be
   await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('25 reports');
   await expect(detail.getByText('Completion application 25', { exact: true })).toBeVisible();
+  await page.getByLabel('Report status').selectOption('');
+  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await expect(detail.getByText('Completion application 0', { exact: true })).toBeVisible();
+  host.cliInput(['--workspace', path, 'report', 'complete'], { request_id: 'newest-completion', report_id: newest.id, outcome: 'inconclusive' });
+  await expect(detail.getByText('Completion application 25', { exact: true })).toBeVisible({ timeout: 3000 });
+  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('Inconclusive');
+  await expect(page.getByRole('button', { name: /Completion application 25 ·/ })).toHaveAttribute('aria-pressed', 'true');
 });
