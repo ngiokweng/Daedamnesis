@@ -21,6 +21,8 @@ struct Archive {
     feedback: Vec<Feedback>,
     traces: Vec<RetrievalTrace>,
     conflicts: Vec<ExperienceConflict>,
+    agent_reports: Vec<AgentReport>,
+    application_snapshots: Vec<ApplicationSnapshot>,
 }
 
 impl WorkspaceSession {
@@ -51,6 +53,14 @@ impl WorkspaceSession {
             feedback: merge(current.feedback, incoming.feedback, |f| f.id.to_string())?,
             traces: merge(current.traces, incoming.traces, |t| t.id.to_string())?,
             conflicts: merge(current.conflicts, incoming.conflicts, |c| c.id.to_string())?,
+            agent_reports: merge(current.agent_reports, incoming.agent_reports, |r| {
+                r.id.to_string()
+            })?,
+            application_snapshots: merge(
+                current.application_snapshots,
+                incoming.application_snapshots,
+                |s| s.id.to_string(),
+            )?,
         };
         archive.validate()?;
         let root = self.experiences.parent().unwrap();
@@ -88,6 +98,18 @@ impl WorkspaceSession {
         for conflict in &archive.conflicts {
             append_record(&mut effects, root, "conflicts", conflict.id, conflict)?;
         }
+        for report in &archive.agent_reports {
+            append_record(&mut effects, root, "agent-reports", report.id, report)?;
+        }
+        for snapshot in &archive.application_snapshots {
+            append_record(
+                &mut effects,
+                root,
+                "application-snapshots",
+                snapshot.id,
+                snapshot,
+            )?;
+        }
         // Publish only fixed after-images through the durable decision protocol. Directory
         // swaps can leave the workspace unopenable after a crash between renames.
         Ok(crate::replay::PreparedMutation {
@@ -124,11 +146,105 @@ impl WorkspaceSession {
                 |t: &RetrievalTrace| t.id.to_string(),
             )?,
             conflicts: self.stored_conflicts()?,
+            agent_reports: self.stored_reports()?,
+            application_snapshots: self.application_snapshots()?,
         })
     }
 }
 
 impl Archive {
+    fn validate_applications(&self, graph: &Graph<'_>) -> io::Result<()> {
+        let snapshots: BTreeMap<_, _> = self
+            .application_snapshots
+            .iter()
+            .map(|s| (s.id, s))
+            .collect();
+        require(
+            snapshots.len() == self.application_snapshots.len(),
+            "duplicate Application Snapshot identity",
+        )?;
+        let mut reports = BTreeSet::new();
+        for snapshot in &self.application_snapshots {
+            snapshot.selection.validate()?;
+            require(
+                graph
+                    .experiences
+                    .contains_key(&snapshot.selection.experience.experience_id),
+                "snapshot references missing Experience",
+            )?;
+            graph.pins(&snapshot.selection.experience.bundle_references)?;
+            for bundle in &snapshot.selection.bundles {
+                require(
+                    graph.bundles.get(&bundle_key(&bundle.reference)).copied() == Some(bundle),
+                    "snapshot contains altered immutable Bundle metadata",
+                )?;
+            }
+        }
+        for report in &self.agent_reports {
+            require(reports.insert(report.id), "duplicate Agent Report identity")?;
+            crate::reports::validate_start(&report.start)?;
+            require(
+                report.sequence > 0 && report.started_at > 0 && report.workspace.is_absolute(),
+                "invalid Agent Report system context",
+            )?;
+            let snapshot = snapshots
+                .get(&report.snapshot_id)
+                .ok_or_else(|| invalid("report references missing Application Snapshot"))?;
+            require(
+                report.experience_id == snapshot.selection.experience.experience_id,
+                "report and snapshot identities disagree",
+            )?;
+            match &report.start.selection {
+                ApplicationSelectionReference::Current {
+                    experience_id,
+                    content_id,
+                    statistics_group,
+                } => require(
+                    *experience_id == report.experience_id
+                        && *content_id == snapshot.selection.content_id
+                        && *statistics_group == report.statistics_group,
+                    "report current selection disagrees with snapshot",
+                )?,
+                ApplicationSelectionReference::Retrieved {
+                    experience_id,
+                    trace_id,
+                } => {
+                    let trace = graph
+                        .traces
+                        .get(trace_id)
+                        .ok_or_else(|| invalid("report references missing Retrieval Trace"))?;
+                    let result = trace
+                        .results
+                        .iter()
+                        .find(|r| r.experience.id == *experience_id)
+                        .ok_or_else(|| invalid("report Experience was not returned by trace"))?;
+                    require(
+                        ApplicationSelection::capture(&result.experience, result.bundles.clone())?
+                            .evidence()
+                            == snapshot.selection
+                            && report.statistics_group == result.experience.statistics_group,
+                        "report retrieved selection disagrees with snapshot",
+                    )?;
+                }
+                ApplicationSelectionReference::Report { report_id } => {
+                    let source = self
+                        .agent_reports
+                        .iter()
+                        .find(|r| r.id == *report_id)
+                        .ok_or_else(|| invalid("report references missing source report"))?;
+                    require(
+                        source.statistics_group == report.statistics_group
+                            && snapshots
+                                .get(&source.snapshot_id)
+                                .is_some_and(|s| s.selection == snapshot.selection),
+                        "report source evidence or group disagrees",
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn parse(bytes: &[u8]) -> io::Result<Self> {
         let mut incoming: Self = serde_json::from_slice(bytes)?;
         if !matches!(incoming.version, 1 | 2) {
@@ -180,6 +296,7 @@ impl Archive {
             traces: self.traces.iter().map(|t| (t.id, t)).collect(),
             conflicts: self.conflicts.iter().map(|c| (c.id, c)).collect(),
         };
+        self.validate_applications(&graph)?;
         for bundle in &self.bundles {
             require(
                 self.bundle_identities.contains(&bundle.reference.id),

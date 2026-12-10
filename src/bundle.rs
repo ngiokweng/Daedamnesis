@@ -334,6 +334,17 @@ impl WorkspaceSession {
                 }
             }
         }
+        for snapshot in self.application_snapshots()? {
+            snapshot.selection.validate()?;
+            if snapshot
+                .selection
+                .experience
+                .bundle_references
+                .contains(reference)
+            {
+                users.insert(snapshot.selection.experience.experience_id);
+            }
+        }
         Ok(users.into_iter().collect())
     }
 

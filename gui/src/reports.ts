@@ -1,0 +1,20 @@
+export type ReportStatus = 'pending';
+export type AgentReport = {
+  id: string; sequence: number; workspace: string; experience_id: string; snapshot_id: string;
+  statistics_group: string; started_at: number; status: ReportStatus;
+  start: { reason: string; agent: string; task: string; session: string; selection: { source: string; trace_id?: string } };
+};
+export type ReportPage = { items: AgentReport[]; total: number; offset: number; page_size: number };
+export type ReportDetail = {
+  report: AgentReport;
+  snapshot: { id: string; selection: {
+    content_id: string;
+    experience: { experience_id: string; title: string; content: string; applicability: { facets: Record<string, string | null>; conditions: string[] }; tags: string[]; bundle_references: { id: string; version: string }[] };
+    bundles: { reference: { id: string; version: string }; name: string; usage_contract: { instructions: string }; environment: { name: string; requirement: string }[]; compatibility: Record<string, string | null> }[];
+  } };
+};
+
+/** Resolves every report operation against the window's explicit workspace registration. */
+export function reportsUrl(workspace: string): string {
+  return `/api/workspaces/${encodeURIComponent(workspace)}/reports`;
+}

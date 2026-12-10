@@ -1,0 +1,104 @@
+//! Thin JSON adapter for confirmed pre-application registration and report reads.
+use super::CliError;
+use daedamnesis::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{ffi::OsString, io};
+
+pub(super) enum Command {
+    Selection(ExperienceId),
+    Start(String, ReportStart),
+    Read(ReportId),
+    List(ReportQuery),
+}
+
+fn input<T: for<'de> Deserialize<'de>>() -> Result<T, CliError> {
+    serde_json::from_reader(io::stdin().lock())
+        .map_err(|e| CliError::invalid(format!("report requires JSON on stdin: {e}")))
+}
+impl Command {
+    pub(super) fn parse(args: &[OsString]) -> Result<Self, CliError> {
+        match args.first().and_then(|a| a.to_str()) {
+            Some("start") if args.len() == 1 => {
+                let mut value: Value = input()?;
+                let request = value
+                    .as_object_mut()
+                    .and_then(|o| o.remove("request_id"))
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .ok_or_else(|| CliError::invalid("report start requires request_id"))?;
+                Ok(Self::Start(
+                    request,
+                    serde_json::from_value(value).map_err(|e| CliError::invalid(e.to_string()))?,
+                ))
+            }
+            Some("list") if args.len() == 1 => Ok(Self::List(input()?)),
+            Some("read") if args.len() == 2 => Ok(Self::Read(
+                args[1]
+                    .to_str()
+                    .and_then(|s| ReportId::parse_str(s).ok())
+                    .ok_or_else(|| CliError::invalid("report read requires a report UUID"))?,
+            )),
+            Some("selection") if args.len() == 2 => Ok(Self::Selection(
+                args[1]
+                    .to_str()
+                    .and_then(|s| ExperienceId::parse_str(s).ok())
+                    .ok_or_else(|| {
+                        CliError::invalid("report selection requires an Experience UUID")
+                    })?,
+            )),
+            _ => Err(CliError::invalid(
+                "expected report start|list (JSON stdin), report read REPORT_ID, or report selection EXPERIENCE_ID",
+            )),
+        }
+    }
+    pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
+        match self {
+            Self::Start(id, start) => {
+                let result = workspace
+                    .start_report(id, start.clone())
+                    .map_err(CliError::mutation)?;
+                Ok(
+                    json!({"report":result.value,"replayed":result.replayed,"application_confirmed":true,"instruction":"Start is durably confirmed; this application may proceed. Preserve report.id for completion."}),
+                )
+            }
+            Self::Selection(id) => workspace
+                .read_application_selection(*id)
+                .map_err(CliError::mutation)?
+                .map(|s| json!(s))
+                .ok_or_else(|| {
+                    CliError::mutation(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Experience not found",
+                    ))
+                }),
+            Self::Read(id) => workspace
+                .read_report(*id)
+                .map_err(CliError::mutation)?
+                .map(|s| json!(s))
+                .ok_or_else(|| {
+                    CliError::mutation(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Agent Report not found",
+                    ))
+                }),
+            Self::List(query) => Ok(json!(
+                workspace
+                    .list_reports(query.clone())
+                    .map_err(CliError::mutation)?
+            )),
+        }
+    }
+}
+
+pub(super) fn extend_help(help: &mut Value) {
+    help["commands"].as_array_mut().unwrap().push(json!({"usage":"report start|list|read REPORT_ID|selection EXPERIENCE_ID","description":"Register a declared application before use and inspect retained Agent Reports; CLI works independently of the GUI host."}));
+    help["agent_reports"] = json!({
+        "selection":"report selection EXPERIENCE_ID returns current complete application fields, exact Bundle-version context, content_id and statistics_group. content_id is portable exact-content identity, independent of maintenance state_token.",
+        "start":{"request_id":"exact nonblank workspace-scoped retry identity","selection":{"source":"current","experience_id":"Experience UUID","content_id":"copy from report selection","statistics_group":"copy selected statistics_group from report selection"},"reason":"one concise sentence explaining use","agent":"reporting Agent identity","task":"analysis task identity","session":"analysis session identity"},
+        "historical_selection":[{"source":"retrieved","experience_id":"Experience UUID returned by this trace","trace_id":"real original Retrieval Trace UUID"},{"source":"report","report_id":"previously registered Agent Report UUID with retained content and selected group"}],
+        "confirmation":"Only apply after a successful response with application_confirmed=true. On error or uncertain response, retry exactly the same request identity and payload. If success remains unconfirmed, suspend this application. Storage and registration errors are not Experience failures.",
+        "replay":"Same request and payload returns the original report, even after edits. Reusing a request identity with different input fails with request_conflict. A stale current content_id or statistics_group fails explicitly; historical selections never silently point to current content.",
+        "read":"report read REPORT_ID returns report and full immutable snapshot. A Pending report never expires or becomes Failure because time passes.",
+        "list":{"agent":"optional exact identity","task":"optional exact identity","session":"optional exact identity","status":"optional pending","experience_id":"optional Experience UUID","offset":0,"page_size":25}
+    });
+}

@@ -85,3 +85,16 @@ identity!(
     ConflictId,
     "Stable identity of an explicit Experience disagreement."
 );
+
+identity!(
+    ReportId,
+    "Stable identity of one declared Experience application."
+);
+identity!(
+    ApplicationSnapshotId,
+    "Stable identity of retained application content evidence."
+);
+identity!(
+    StatisticsGroupId,
+    "Identity of an Experience application statistics group."
+);
