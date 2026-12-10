@@ -1,4 +1,4 @@
-//! Durable Agent Report starts and immutable, deduplicated selected-content evidence.
+//! Durable Agent applications, immutable completion declarations and selected-content evidence.
 
 use crate::replay::{MutationEffect, PreparedMutation};
 use crate::*;
@@ -96,6 +96,78 @@ pub struct ReportStart {
 pub enum ReportStatus {
     /// Successfully registered application awaiting completion.
     Pending,
+    /// Agent declared that the application succeeded.
+    Success,
+    /// Application was explicitly cancelled without an assessed outcome.
+    Cancelled,
+    /// Agent could not determine the application outcome.
+    Inconclusive,
+}
+
+/// Explicit terminal declaration; Success requires no diagnostic Feedback or failure fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportOutcome {
+    /// The Agent assessed the application as successful.
+    Success,
+    /// The registered application was cancelled.
+    Cancelled,
+    /// No success or failure could be determined.
+    Inconclusive,
+}
+
+impl ReportOutcome {
+    /// Returns the effective report status for this declaration.
+    pub fn status(self) -> ReportStatus {
+        match self {
+            Self::Success => ReportStatus::Success,
+            Self::Cancelled => ReportStatus::Cancelled,
+            Self::Inconclusive => ReportStatus::Inconclusive,
+        }
+    }
+}
+
+/// Original completion, preserved when later explicit corrections are introduced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportCompletion {
+    /// Agent's original assessed outcome.
+    pub outcome: ReportOutcome,
+    /// System terminal time in Unix milliseconds.
+    pub completed_at: u64,
+}
+
+/// Lifetime application totals derived solely from persisted Agent Reports.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportMetrics {
+    /// Every registered start contributes one application, regardless of current outcome.
+    pub usage: u64,
+    /// Effective Success declarations.
+    pub success: u64,
+    /// Effective Failure declarations; supported by the subsequent linked-Feedback workflow.
+    pub failure: u64,
+    /// Starts awaiting an explicit completion, with no timeout.
+    pub pending: u64,
+    /// Explicitly cancelled applications.
+    pub cancelled: u64,
+    /// Applications with no determined outcome.
+    pub inconclusive: u64,
+}
+
+impl ReportMetrics {
+    pub(crate) fn from_reports<'a>(reports: impl IntoIterator<Item = &'a AgentReport>) -> Self {
+        let mut metrics = Self::default();
+        for report in reports {
+            metrics.usage += 1;
+            match report.status {
+                ReportStatus::Pending => metrics.pending += 1,
+                ReportStatus::Success => metrics.success += 1,
+                ReportStatus::Cancelled => metrics.cancelled += 1,
+                ReportStatus::Inconclusive => metrics.inconclusive += 1,
+            }
+        }
+        metrics
+    }
 }
 
 /// One successfully registered Agent application, counted once by stable identity.
@@ -106,6 +178,10 @@ pub struct AgentReport {
     pub id: ReportId,
     /// Monotonic workspace-local start order.
     pub sequence: u64,
+    /// Latest workspace activity revision, including completion changes.
+    pub activity_sequence: u64,
+    /// Retained state transitions for live readers preserving their historical position.
+    pub activity: Vec<ReportActivity>,
     /// Original canonical workspace context, preserved on export/import.
     pub workspace: PathBuf,
     /// Original Experience identity.
@@ -120,6 +196,8 @@ pub struct AgentReport {
     pub started_at: u64,
     /// Effective current declaration.
     pub status: ReportStatus,
+    /// First terminal declaration. Completion retries never replace it.
+    pub completion: Option<ReportCompletion>,
 }
 
 /// Immutable selected evidence retained independently of bounded maintenance history.
@@ -177,6 +255,8 @@ impl Default for ReportQuery {
 /// One bounded report page with the full matching count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportPage {
+    /// Workspace activity revision observed atomically with this page.
+    pub activity_cursor: u64,
     /// Newest starts first, with identity as deterministic tie-breaker.
     pub items: Vec<AgentReport>,
     /// Matching report count before pagination.
@@ -271,6 +351,27 @@ impl ApplicationContent {
 }
 
 impl WorkspaceSession {
+    pub(crate) fn next_report_activity_sequence(&self) -> io::Result<u64> {
+        self.stored_reports()?.iter().map(|r| r.activity_sequence).max().unwrap_or(0)
+            .checked_add(1).ok_or_else(|| io::Error::other("report activity sequence exhausted"))
+    }
+
+    // One prepared decision lets future linked Feedback compose with the report under this lock.
+    pub(crate) fn prepare_report_change(&self, mut report: AgentReport) -> io::Result<PreparedMutation<AgentReport>> {
+        let previous = self.stored_reports()?.into_iter().find(|r| r.id == report.id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))?;
+        report.activity_sequence = self.next_report_activity_sequence()?;
+        report.activity.push(ReportActivity { sequence: report.activity_sequence, previous_status: Some(previous.status), status: report.status });
+        Ok(PreparedMutation {
+            effects: vec![MutationEffect::Replace {
+                path: PathBuf::from("agent-reports").join(format!("{}.json", report.id)),
+                value: serde_json::to_value(&report)?,
+            }],
+            value: report,
+            dirty: vec![],
+        })
+    }
+
     pub(crate) fn stored_reports(&self) -> io::Result<Vec<AgentReport>> {
         crate::interchange::records(
             &self.experiences.parent().unwrap().join("agent-reports"),
@@ -431,9 +532,12 @@ impl Workspace {
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("report sequence exhausted"))?;
+            let activity_sequence = session.next_report_activity_sequence()?;
             let report = AgentReport {
                 id: ReportId::new_v4(),
                 sequence,
+                activity_sequence,
+                activity: vec![ReportActivity { sequence: activity_sequence, previous_status: None, status: ReportStatus::Pending }],
                 workspace: self.root.clone(),
                 experience_id: snapshot.selection.experience.experience_id,
                 snapshot_id: snapshot.id,
@@ -441,6 +545,7 @@ impl Workspace {
                 start: start.clone(),
                 started_at: crate::system_time()?,
                 status: ReportStatus::Pending,
+                completion: None,
             };
             effects.push(MutationEffect::Create {
                 path: PathBuf::from("agent-reports").join(format!("{}.json", report.id)),
@@ -452,6 +557,29 @@ impl Workspace {
                 dirty: vec![],
             })
         })
+    }
+
+    /// Completes the original report once; retry the identical request after an uncertain response.
+    /// A different request cannot replace an existing completion; later changes require a correction.
+    pub fn complete_report(&self, request_id: &str, id: ReportId, outcome: ReportOutcome) -> io::Result<IdentifiedOutcome<AgentReport>> {
+        let session = self.session()?;
+        session.identified(request_id, "report-complete/v1", &(id, outcome), || {
+            let mut report = session.stored_reports()?.into_iter().find(|r| r.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))?;
+            if report.completion.is_some() || report.status != ReportStatus::Pending {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Agent Report already completed; retry the original request or use an explicit correction"));
+            }
+            report.completion = Some(ReportCompletion { outcome, completed_at: crate::system_time()?.max(report.started_at) });
+            report.status = outcome.status();
+            session.prepare_report_change(report)
+        })
+    }
+
+    /// Derives lifetime totals across every selected content group, or None for an unknown Experience.
+    pub fn read_report_metrics(&self, id: ExperienceId) -> io::Result<Option<ReportMetrics>> {
+        let session = self.session()?;
+        if session.read(id)?.is_none() { return Ok(None); }
+        Ok(Some(ReportMetrics::from_reports(session.stored_reports()?.iter().filter(|r| r.experience_id == id))))
     }
 
     /// Reads a report with its retained full snapshot; missing reports return None.
@@ -483,6 +611,7 @@ impl Workspace {
             ));
         }
         let mut reports = self.session()?.stored_reports()?;
+        let activity_cursor = reports.iter().map(|r| r.activity_sequence).max().unwrap_or(0);
         reports.retain(|r| {
             query.agent.as_ref().is_none_or(|v| v == &r.start.agent)
                 && query.task.as_ref().is_none_or(|v| v == &r.start.task)
@@ -493,6 +622,7 @@ impl Workspace {
         reports.sort_by(|a, b| (b.sequence, b.id).cmp(&(a.sequence, a.id)));
         let total = reports.len();
         Ok(ReportPage {
+            activity_cursor,
             items: reports
                 .into_iter()
                 .skip(query.offset)

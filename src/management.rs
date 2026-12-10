@@ -67,6 +67,8 @@ pub struct ManagedExperience {
     pub created_at: u64,
     /// Latest actual mutation time as Unix milliseconds.
     pub updated_at: u64,
+    /// Lifetime application evidence across all historical content groups.
+    pub report_metrics: crate::ReportMetrics,
 }
 
 /// One page and its total, observed under the same workspace lock.
@@ -124,11 +126,13 @@ impl Workspace {
             .then_with(|| left.id.cmp(&right.id))
         });
         let total = records.len();
+        let reports = session.stored_reports()?;
         let items = records
             .into_iter()
             .skip(query.offset)
             .take(query.page_size)
             .map(|e| ManagedExperience {
+                report_metrics: crate::ReportMetrics::from_reports(reports.iter().filter(|r| r.experience_id == e.id)),
                 id: e.id,
                 title: e.title,
                 lifecycle: e.lifecycle,
