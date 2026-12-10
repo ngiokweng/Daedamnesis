@@ -161,7 +161,14 @@ fn original_completion_survives_retry_reopen_and_derives_lifetime_metrics() {
         workspace.read_report(reports[0].id).unwrap()
     );
     let mut corrupt: serde_json::Value = serde_json::from_slice(&exported).unwrap();
-    corrupt["agent_reports"][0]["status"] = serde_json::json!("pending");
+    assert!(corrupt["feedback"].as_array().unwrap().is_empty());
+    let completed = corrupt["agent_reports"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|report| report["id"] == serde_json::json!(reports[0].id))
+        .unwrap();
+    completed["status"] = serde_json::json!("pending");
     let empty = tempfile::tempdir().unwrap();
     assert!(
         Workspace::initialize(empty.path())
@@ -388,6 +395,58 @@ fn uncertain_publication_rolls_forward_one_start_before_any_reader_or_retry() {
             .experience
             .content,
         "Inspect imports before naming the compiler."
+    );
+    let guard = DenyNewFiles {
+        path: local.path().join("agent-reports").canonicalize().unwrap(),
+        principal: format!("*{sid}"),
+    };
+    let denied = Command::new("icacls.exe")
+        .arg(&guard.path)
+        .arg("/deny")
+        .arg(format!("{}:(WD)", guard.principal))
+        .output()
+        .unwrap();
+    assert!(denied.status.success(), "{denied:?}");
+    assert!(
+        workspace
+            .complete_report(
+                "uncertain-completion",
+                retry.value.id,
+                ReportOutcome::Success
+            )
+            .is_err()
+    );
+    assert!(workspace.read_report(retry.value.id).is_err());
+    drop(guard);
+    let workspace = Workspace::open(local.path()).unwrap();
+    let completed = workspace
+        .read_report(retry.value.id)
+        .unwrap()
+        .unwrap()
+        .report;
+    assert_eq!(completed.status, ReportStatus::Success);
+    assert_eq!(completed.start, retry.value.start);
+    assert_eq!(completed.started_at, retry.value.started_at);
+    let replay = workspace
+        .complete_report("uncertain-completion", completed.id, ReportOutcome::Success)
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.value, completed);
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap()
+            .usage,
+        1
+    );
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap()
+            .success,
+        1
     );
 }
 

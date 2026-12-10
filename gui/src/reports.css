@@ -17,4 +17,5 @@
   .report-table td:nth-child(2)::before { content: 'Agent: '; color: var(--muted); }
   .report-table td:nth-child(3)::before { content: 'Status: '; color: var(--muted); }
   .report-table td:nth-child(4)::before { content: 'Started: '; color: var(--muted); }
+  .report-table td:nth-child(5)::before { content: 'Ended: '; color: var(--muted); }
 }

@@ -1,7 +1,8 @@
-export type ReportStatus = 'pending';
+export type ReportStatus = 'pending' | 'success' | 'cancelled' | 'inconclusive';
 export type AgentReport = {
   id: string; sequence: number; workspace: string; experience_id: string; snapshot_id: string;
   statistics_group: string; started_at: number; status: ReportStatus;
+  completion: { outcome: Exclude<ReportStatus, 'pending'>; completed_at: number } | null;
   start: { reason: string; agent: string; task: string; session: string; selection: { source: string; trace_id?: string } };
 };
 export type ReportPage = { items: AgentReport[]; total: number; offset: number; page_size: number };
