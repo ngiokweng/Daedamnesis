@@ -252,7 +252,7 @@ impl Request {
             }
             _ => {
                 return Err(CliError::invalid(
-                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export, import, workspace or skill; use --help for command details",
+                    "expected init, open, admit, retrieve, full-read, update-content, narrow-applicability, split-experience, declare-conflict, set-bundle-pins, delete-experience, read EXPERIENCE_ID, lifecycle, history, revision, snapshot, recover-snapshot, feedback, bundle, export, import, workspace or skill; use --help for command details",
                 ));
             }
         };
@@ -502,6 +502,7 @@ Knowledge:
   snapshot                     Inspect a retained snapshot from JSON
   recover-snapshot             Restore a retained snapshot from JSON
   declare-conflict             Record a disagreement between Experiences from JSON
+  delete-experience            Permanently delete only unreferenced knowledge from JSON
 
 Agent Reports:
   report selection ID          Read current exact application content identity
