@@ -86,4 +86,32 @@ fn report_start_works_without_host_and_replays_across_processes_with_workspace_i
         Some(&json!({"agent":"agent-one","page_size":1})),
     );
     assert_eq!(body(&page)["result"]["total"], 1);
+    let finish = json!({"request_id":"analysis/complete","report_id":id,"outcome":"success"});
+    let completed = run(local.path(), &["report", "complete"], Some(&finish));
+    assert!(completed.status.success(), "{}", body(&completed));
+    assert_eq!(body(&completed)["result"]["report"]["status"], "success");
+    let retry = run(local.path(), &["report", "complete"], Some(&finish));
+    assert!(retry.status.success(), "{}", body(&retry));
+    assert_eq!(body(&retry)["result"]["replayed"], true);
+    assert_eq!(
+        body(&retry)["result"]["report"],
+        body(&completed)["result"]["report"]
+    );
+    let mut changed = finish.clone();
+    changed["outcome"] = json!("cancelled");
+    let conflict = run(local.path(), &["report", "complete"], Some(&changed));
+    assert_eq!(body(&conflict)["error"]["code"], "request_conflict");
+    assert_eq!(
+        run(other.path(), &["report", "complete"], Some(&finish))
+            .status
+            .code(),
+        Some(3)
+    );
+    let metrics = run(
+        local.path(),
+        &["report", "metrics", &experience.id.to_string()],
+        None,
+    );
+    assert_eq!(body(&metrics)["result"]["usage"], 1);
+    assert_eq!(body(&metrics)["result"]["success"], 1);
 }

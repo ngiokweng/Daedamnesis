@@ -38,6 +38,8 @@ pub use registry::{
 };
 pub use replay::{IdentifiedOutcome, RequestConflict};
 pub use reports::*;
+mod report_activity;
+pub use report_activity::*;
 pub use retrieval::*;
 pub use state::*;
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const executable = resolve('../target/debug', process.platform === 'win32' ? 'ddm.exe' : 'ddm');
+const executable = resolve(process.env.CARGO_TARGET_DIR ?? '../target', 'debug', process.platform === 'win32' ? 'ddm.exe' : 'ddm');
 
 type Host = { url: string; root: string; cli: (...args: string[]) => any; cliInput: (args: string[], input: unknown) => any };
 
@@ -21,7 +21,7 @@ export const test = base.extend<{ host: Host }>({
       cli('--workspace', join(root, name), 'init');
       cli('workspace', 'add', name, join(root, name));
     }
-    const child = spawn(executable, ['gui', '--no-open'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(executable, ['gui', '--no-open', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let errors = '';
     child.stderr.on('data', data => { errors += data; });
     const lines = createInterface({ input: child.stdout });

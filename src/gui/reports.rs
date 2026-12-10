@@ -1,11 +1,11 @@
-//! Explicit-workspace HTTP read adapter for retained Agent Reports.
+//! Explicit-workspace HTTP adapter for retained Agent Reports and their derived metrics.
 use super::{knowledge_error, registry_error};
-use crate::{ReportId, ReportQuery, Workspace, WorkspaceRegistry};
+use crate::{ExperienceId, ReportId, ReportOutcome, ReportQuery, Workspace, WorkspaceRegistry};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde_json::json;
 use std::{io, sync::Arc};
@@ -14,6 +14,68 @@ pub(super) fn routes() -> Router<Arc<WorkspaceRegistry>> {
     Router::new()
         .route("/api/workspaces/{name}/reports", get(list))
         .route("/api/workspaces/{name}/reports/{id}", get(detail))
+        .route(
+            "/api/workspaces/{name}/reports/{id}/complete",
+            post(complete),
+        )
+        .route(
+            "/api/workspaces/{name}/experiences/{id}/report-metrics",
+            get(metrics),
+        )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompletionInput {
+    request_id: String,
+    outcome: ReportOutcome,
+}
+
+async fn complete(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path((name, id)): Path<(String, String)>,
+    input: Result<Json<CompletionInput>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let context = match registry.open(&name) {
+        Ok(c) => c,
+        Err(e) => return registry_error(e),
+    };
+    let result = (|| {
+        let id = ReportId::parse_str(&id).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Agent Report identity")
+        })?;
+        let Json(input) =
+            input.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))?;
+        Workspace::open(&context.path)?.complete_report(&input.request_id, id, input.outcome)
+    })();
+    match result {
+        Ok(result) => {
+            Json(json!({"ok":true,"workspace":context.path,"result":result})).into_response()
+        }
+        Err(e) => knowledge_error(&context.path, e),
+    }
+}
+
+async fn metrics(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    let context = match registry.open(&name) {
+        Ok(c) => c,
+        Err(e) => return registry_error(e),
+    };
+    let result = ExperienceId::parse_str(&id)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Experience identity"))
+        .and_then(|id| Workspace::open(&context.path)?.read_report_metrics(id))
+        .and_then(|metrics| {
+            metrics.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Experience not found"))
+        });
+    match result {
+        Ok(result) => {
+            Json(json!({"ok":true,"workspace":context.path,"result":result})).into_response()
+        }
+        Err(e) => knowledge_error(&context.path, e),
+    }
 }
 async fn list(
     State(registry): State<Arc<WorkspaceRegistry>>,

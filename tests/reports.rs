@@ -25,6 +25,160 @@ fn start(selection: ApplicationSelectionReference) -> ReportStart {
 }
 
 #[test]
+fn original_completion_survives_retry_reopen_and_derives_lifetime_metrics() {
+    let local = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(local.path()).unwrap();
+    let experience = admitted(&workspace);
+    let selection = workspace
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let input = start(ApplicationSelectionReference::Current {
+        experience_id: experience.id,
+        content_id: selection.content_id,
+        statistics_group: selection.statistics_group,
+    });
+    let mut reports = Vec::new();
+    for index in 0..4 {
+        reports.push(
+            workspace
+                .start_report(&format!("start/{index}"), input.clone())
+                .unwrap()
+                .value,
+        );
+    }
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap()
+            .pending,
+        4
+    );
+    for (index, outcome) in [
+        ReportOutcome::Success,
+        ReportOutcome::Cancelled,
+        ReportOutcome::Inconclusive,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = format!("finish/{index}");
+        let finished = workspace
+            .complete_report(&request, reports[index].id, outcome)
+            .unwrap();
+        let completion = finished.value.completion.as_ref().unwrap();
+        assert_eq!(completion.outcome, outcome);
+        assert!(completion.completed_at >= reports[index].started_at);
+        assert!(finished.value.activity_sequence > reports[index].activity_sequence);
+        let reopened = Workspace::open(local.path()).unwrap();
+        let retried = reopened
+            .complete_report(&request, reports[index].id, outcome)
+            .unwrap();
+        assert!(retried.replayed);
+        assert_eq!(finished.value, retried.value);
+        assert_eq!(
+            reopened
+                .complete_report(&request, reports[index].id, ReportOutcome::Cancelled)
+                .is_err(),
+            outcome != ReportOutcome::Cancelled
+        );
+        assert_eq!(
+            reopened
+                .complete_report(
+                    &format!("overwrite/{index}"),
+                    reports[index].id,
+                    ReportOutcome::Success
+                )
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            reopened
+                .read_report(reports[index].id)
+                .unwrap()
+                .unwrap()
+                .report,
+            finished.value
+        );
+    }
+    let workspace = Workspace::open(local.path()).unwrap();
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap(),
+        ReportMetrics {
+            usage: 4,
+            success: 1,
+            failure: 0,
+            pending: 1,
+            cancelled: 1,
+            inconclusive: 1,
+        }
+    );
+    let row = &workspace
+        .list_experiences(ManagementQuery::default())
+        .unwrap()
+        .items[0];
+    assert_eq!(row.report_metrics.usage, 4);
+    assert_eq!(row.report_metrics.success, 1);
+    assert!(
+        workspace
+            .read_report(reports[3].id)
+            .unwrap()
+            .unwrap()
+            .report
+            .completion
+            .is_none()
+    );
+    assert_eq!(
+        workspace
+            .list_reports(ReportQuery {
+                status: Some(ReportStatus::Success),
+                ..Default::default()
+            })
+            .unwrap()
+            .total,
+        1
+    );
+    assert!(
+        workspace
+            .complete_report("missing", ReportId::new_v4(), ReportOutcome::Success)
+            .is_err()
+    );
+    let exported = workspace.export().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let imported = Workspace::initialize(target.path()).unwrap();
+    imported.import(&exported).unwrap();
+    assert_eq!(
+        imported.read_report_metrics(experience.id).unwrap(),
+        workspace.read_report_metrics(experience.id).unwrap()
+    );
+    assert_eq!(
+        imported.read_report(reports[0].id).unwrap(),
+        workspace.read_report(reports[0].id).unwrap()
+    );
+    let mut corrupt: serde_json::Value = serde_json::from_slice(&exported).unwrap();
+    assert!(corrupt["feedback"].as_array().unwrap().is_empty());
+    let completed = corrupt["agent_reports"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|report| report["id"] == serde_json::json!(reports[0].id))
+        .unwrap();
+    completed["status"] = serde_json::json!("pending");
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        Workspace::initialize(empty.path())
+            .unwrap()
+            .import(&serde_json::to_vec(&corrupt).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
 fn durable_start_replays_original_pending_report_and_deduplicates_selected_snapshot() {
     let local = tempfile::tempdir().unwrap();
     let workspace = Workspace::initialize(local.path()).unwrap();
@@ -241,6 +395,58 @@ fn uncertain_publication_rolls_forward_one_start_before_any_reader_or_retry() {
             .experience
             .content,
         "Inspect imports before naming the compiler."
+    );
+    let guard = DenyNewFiles {
+        path: local.path().join("agent-reports").canonicalize().unwrap(),
+        principal: format!("*{sid}"),
+    };
+    let denied = Command::new("icacls.exe")
+        .arg(&guard.path)
+        .arg("/deny")
+        .arg(format!("{}:(WD)", guard.principal))
+        .output()
+        .unwrap();
+    assert!(denied.status.success(), "{denied:?}");
+    assert!(
+        workspace
+            .complete_report(
+                "uncertain-completion",
+                retry.value.id,
+                ReportOutcome::Success
+            )
+            .is_err()
+    );
+    assert!(workspace.read_report(retry.value.id).is_err());
+    drop(guard);
+    let workspace = Workspace::open(local.path()).unwrap();
+    let completed = workspace
+        .read_report(retry.value.id)
+        .unwrap()
+        .unwrap()
+        .report;
+    assert_eq!(completed.status, ReportStatus::Success);
+    assert_eq!(completed.start, retry.value.start);
+    assert_eq!(completed.started_at, retry.value.started_at);
+    let replay = workspace
+        .complete_report("uncertain-completion", completed.id, ReportOutcome::Success)
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.value, completed);
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap()
+            .usage,
+        1
+    );
+    assert_eq!(
+        workspace
+            .read_report_metrics(experience.id)
+            .unwrap()
+            .unwrap()
+            .success,
+        1
     );
 }
 

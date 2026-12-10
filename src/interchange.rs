@@ -183,6 +183,17 @@ impl Archive {
         for report in &self.agent_reports {
             require(reports.insert(report.id), "duplicate Agent Report identity")?;
             crate::reports::validate_start(&report.start)?;
+            report.validate_activity()?;
+            require(
+                match &report.completion {
+                    None => report.status == ReportStatus::Pending,
+                    Some(completion) => {
+                        completion.outcome.status() == report.status
+                            && completion.completed_at >= report.started_at
+                    }
+                },
+                "report completion disagrees with status or system time",
+            )?;
             require(
                 report.sequence > 0 && report.started_at > 0 && report.workspace.is_absolute(),
                 "invalid Agent Report system context",
