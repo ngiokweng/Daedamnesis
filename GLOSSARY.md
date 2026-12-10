@@ -4,6 +4,10 @@ Daedamnesis preserves reusable knowledge extracted from reverse engineering so t
 
 ## Knowledge
 
+**Workspace**:
+A separately selected collection of **Experiences**, their associated evidence and maintenance history, and reusable **Bundles**, forming the context for retrieval and knowledge maintenance.
+_Avoid_: Project, database
+
 **Extraction**:
 The distillation of reusable knowledge from a reverse-engineering analysis into **Extraction Drafts**.
 _Avoid_: Session dump, transcript capture
@@ -32,8 +36,20 @@ _Avoid_: Runner API, plugin interface
 An assessment that an **Experience** was useful or appropriate in a particular analysis context; it is contextual evidence, not a universal guarantee or a mandatory attachment.
 _Avoid_: Approval, confidence score, certification
 
+**Agent Report**:
+An applying AI agent's account of a declared **Experience** application in a particular analysis task, identifying the selected Experience and a concise reason before use, followed by the agent-assessed completion state. Success needs only the agent's success declaration; failure enters the **Feedback** process.
+_Avoid_: Application Report, search log, transcript
+
+**Report Correction**:
+An explicit amendment by the reporting agent to a completed **Agent Report**, with a reason that preserves earlier declarations and changes the current reported outcome without creating another application.
+_Avoid_: Replacement report, new application
+
+**Application Snapshot**:
+The immutable **Experience** content and **Bundle**-version context selected for an application, retained as evidence for the **Agent Reports** that reference it.
+_Avoid_: Current Experience, edit history
+
 **Feedback**:
-An observation from applying an **Experience** to a concrete analysis situation, recording whether it helped, mismatched, or proved irrelevant so that the Experience, its **Applicability**, or retrieval can be refined. Feedback has a submitter's initial classification and a separate triage status.
+A contextual observation used to diagnose an **Experience** application, its **Applicability**, retrieval, or an associated **Bundle**, preserving the submitter's initial classification separately from the triage status. In the **Agent Report** workflow, failed applications enter Feedback while successful applications need only a success declaration.
 _Avoid_: Rating, vote
 
 **Retrieval Trace**:
