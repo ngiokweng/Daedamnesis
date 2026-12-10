@@ -25,6 +25,22 @@ fn get(address: &str, route: &str) -> (String, Value) {
         serde_json::from_str(body).unwrap_or(Value::Null),
     )
 }
+
+fn complete(address: &str, route: &str, input: &Value) -> (String, Value) {
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let body = input.to_string();
+    write!(socket, "POST {route} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    let (header, body) = response.split_once("\r\n\r\n").unwrap();
+    (
+        header.into(),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
+}
 struct Host(std::process::Child);
 impl Drop for Host {
     fn drop(&mut self) {
@@ -133,4 +149,40 @@ fn http_reads_cli_registered_pending_report_in_explicit_workspace() {
             .starts_with("HTTP/1.1 400")
     );
     assert_eq!(registry.list().unwrap().current.as_deref(), Some("alpha"));
+    let finish = json!({"request_id":"http-completion","outcome":"inconclusive"});
+    let route = format!("/api/workspaces/alpha/reports/{id}/complete");
+    let (header, completed) = complete(address, &route, &finish);
+    assert!(header.starts_with("HTTP/1.1 200"), "{header}: {completed}");
+    assert_eq!(completed["result"]["value"]["status"], "inconclusive");
+    let retry = complete(address, &route, &finish).1;
+    assert_eq!(retry["result"]["replayed"], true);
+    assert_eq!(retry["result"]["value"], completed["result"]["value"]);
+    assert!(
+        complete(
+            address,
+            &route,
+            &json!({"request_id":"http-completion", "outcome":"success"})
+        )
+        .0
+        .starts_with("HTTP/1.1 409")
+    );
+    assert!(
+        complete(address, &route.replace("/alpha/", "/beta/"), &finish)
+            .0
+            .starts_with("HTTP/1.1 404")
+    );
+    let (_, metrics) = get(
+        address,
+        &format!(
+            "/api/workspaces/alpha/experiences/{}/report-metrics",
+            experience.id
+        ),
+    );
+    assert_eq!(metrics["result"]["usage"], 1);
+    assert_eq!(metrics["result"]["inconclusive"], 1);
+    let (_, page) = get(address, "/api/workspaces/alpha/experiences");
+    assert_eq!(
+        page["result"]["items"][0]["report_metrics"],
+        metrics["result"]
+    );
 }
