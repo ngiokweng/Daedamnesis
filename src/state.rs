@@ -219,7 +219,7 @@ impl WorkspaceSession {
     pub(crate) fn prepare_experience_change(
         &self,
         previous: CurrentExperience,
-        experience: Experience,
+        mut experience: Experience,
     ) -> io::Result<PreparedMutation<CurrentExperience>> {
         if previous.experience == experience {
             return Ok(PreparedMutation {
@@ -228,6 +228,7 @@ impl WorkspaceSession {
                 dirty: vec![],
             });
         }
+        crate::maintain_experience_time(&previous.experience, &mut experience)?;
         let state_token = ExperienceStateToken::fresh();
         let id = experience.id;
         Ok(PreparedMutation {

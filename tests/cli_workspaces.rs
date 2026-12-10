@@ -72,6 +72,7 @@ fn registers_selects_and_reads_knowledge_across_processes_and_projects() {
         .unwrap()
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the loader imports.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],

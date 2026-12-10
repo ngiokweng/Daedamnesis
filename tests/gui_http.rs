@@ -33,7 +33,18 @@ fn get(address: &str, path: &str, host: &str) -> String {
 fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selection() {
     let root = tempfile::tempdir().unwrap();
     let knowledge = root.path().join("knowledge");
-    Workspace::initialize(&knowledge).unwrap();
+    let workspace = Workspace::initialize(&knowledge).unwrap();
+    let admitted = workspace
+        .admit(
+            daedamnesis::ExperienceDraft {
+                title: "HTTP import inspection".into(),
+                content: "Inspect imports.".into(),
+                applicability: Default::default(),
+                tags: vec![],
+            },
+            daedamnesis::Review::Human,
+        )
+        .unwrap();
     let registry = WorkspaceRegistry::at(root.path().join("daedamnesis"));
     registry.add("main", &knowledge).unwrap();
     let before = std::fs::read(root.path().join("daedamnesis/workspaces.json")).unwrap();
@@ -82,6 +93,32 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
         serde_json::json!(knowledge.canonicalize().unwrap())
     );
     assert_eq!(context["result"]["name"], "main");
+    let response = get(
+        address,
+        "/api/workspaces/main/experiences?search=HTTP&page_size=1",
+        address,
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let listing: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(listing["workspace"], context["workspace"]);
+    assert_eq!(listing["result"]["items"][0]["title"], admitted.title);
+    let response = get(
+        address,
+        &format!("/api/workspaces/main/experiences/{}", admitted.id),
+        address,
+    );
+    let detail: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        detail["result"]["experience"],
+        serde_json::to_value(&admitted).unwrap()
+    );
+    assert!(detail["result"]["state_token"].is_string());
+    let response = get(
+        address,
+        "/api/workspaces/main/experiences?page_size=0",
+        address,
+    );
+    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
     assert_eq!(
         std::fs::read(root.path().join("daedamnesis/workspaces.json")).unwrap(),
         before

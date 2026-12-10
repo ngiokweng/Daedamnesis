@@ -30,6 +30,7 @@ fn retrieval_prefers_explicit_bundle_compatibility_over_unknown_evidence() {
             workspace
                 .admit(
                     ExperienceDraft {
+                        title: "Import inspection".into(),
                         content: "Inspect symbols".into(),
                         applicability: Applicability::default(),
                         tags: vec![],
@@ -145,6 +146,7 @@ fn experience(workspace: &Workspace) -> daedamnesis::Experience {
     workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect import names before reconstructing their callers.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],

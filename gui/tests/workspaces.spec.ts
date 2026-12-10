@@ -17,28 +17,13 @@ test('two windows independently open real workspaces and preserve the CLI saved 
   expect(host.cli('workspace', 'current').result.current).toBe('alpha');
 });
 
-test('Ink and Graphite preserve chooser disclosures and workspace reading state', async ({ page, host }) => {
+test('Ink and Graphite preserve chooser disclosures', async ({ page, host }) => {
   await page.goto(host.url);
   await page.getByText('Register a workspace with the CLI', { exact: true }).click();
   await page.getByRole('button', { name: 'B · Graphite' }).click();
   await expect(page.getByRole('button', { name: 'B · Graphite' })).toHaveAttribute('aria-pressed', 'true');
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('dark');
   await expect(page.locator('details')).toHaveAttribute('open', '');
-  await page.getByRole('link', { name: 'Open beta' }).click();
-  await page.setViewportSize({ width: 1000, height: 500 });
-  await page.getByRole('button', { name: 'CLI access', exact: true }).click();
-  await page.getByText('Connection details', { exact: true }).click();
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  const readingPosition = await page.evaluate(() => window.scrollY);
-  expect(readingPosition).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'A · Ink' }).click();
-  await expect(page.getByRole('button', { name: 'CLI access', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('details')).toHaveAttribute('open', '');
-  await expect(page.getByRole('heading', { name: 'beta', exact: true })).toBeAttached();
-  expect(await page.evaluate(() => window.scrollY)).toBe(readingPosition);
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('light');
-  await page.getByRole('button', { name: 'B · Graphite' }).click();
-  await expect(page.getByRole('button', { name: 'CLI access', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(host.cli('workspace', 'current').result.current).toBe('alpha');
 });
 

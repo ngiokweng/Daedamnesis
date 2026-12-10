@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 fn submission(request_id: &str) -> Value {
     json!({
         "request_id": request_id,
-        "content": "Inspect imports before naming the compiler.",
+        "title": "Import inspection", "content": "Inspect imports before naming the compiler.",
         "applicability": {"facets": {}, "conditions": []},
         "tags": ["imports"],
         "review": "human"

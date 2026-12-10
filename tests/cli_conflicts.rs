@@ -40,6 +40,7 @@ fn admit(path: &Path, content: &str, tags: &[&str]) -> Value {
     let experience = workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: content.into(),
                 applicability: Applicability::default(),
                 tags: tags.iter().map(|tag| (*tag).into()).collect(),
@@ -315,7 +316,7 @@ fn simultaneous_identical_requests_publish_one_conflict_and_reject_changed_reuse
         local.path(),
         &["admit"],
         &json!({
-            "request_id": "concurrent-request", "content": "Distinct admission.",
+            "request_id": "concurrent-request", "title": "Import inspection", "content": "Distinct admission.",
             "applicability": {"facets": {}, "conditions": []}, "tags": [], "review": "human"
         }),
     );

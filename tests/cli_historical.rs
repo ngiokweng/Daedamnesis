@@ -47,7 +47,7 @@ fn full_read_preserves_original_result_and_discloses_revision_and_retirement_aft
         local.path(),
         &["admit"],
         Some(&json!({
-            "content":"Inspect imports before tracing library calls.",
+            "title": "Import inspection", "content":"Inspect imports before tracing library calls.",
             "applicability":{"facets":{},"conditions":[]}, "tags":["imports"], "review":"human"
         })),
     );
@@ -137,7 +137,7 @@ fn historical_read_keeps_exact_bundle_metadata_after_repinning_and_new_publicati
         local.path(),
         &["admit"],
         Some(&json!({
-            "content":"Inspect imports using the external script.", "applicability":{"facets":{},"conditions":[]},
+            "title": "Import inspection", "content":"Inspect imports using the external script.", "applicability":{"facets":{},"conditions":[]},
             "tags":[], "review":"human"
         })),
     );
@@ -224,7 +224,7 @@ fn absent_trace_and_experiences_outside_returned_results_have_distinct_errors() 
             success(
                 local.path(),
                 &["admit"],
-                Some(&json!({"content":content,
+                Some(&json!({"title": "Import inspection", "content":content,
             "applicability":{"facets":{},"conditions":[]}, "tags":[], "review":"human"})),
             )["experience"]["id"]
                 .clone(),

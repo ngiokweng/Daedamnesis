@@ -7,6 +7,7 @@ fn admit(workspace: &Workspace) -> daedamnesis::Experience {
     workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the import table.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],
@@ -234,6 +235,7 @@ fn insufficient_evidence_stays_unresolved_even_when_removing_a_result_promotes_a
         workspace
             .admit(
                 ExperienceDraft {
+                    title: "Import inspection".into(),
                     content: "Inspect the import table.".into(),
                     applicability: Applicability::default(),
                     tags: vec![tag.into()],

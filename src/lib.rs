@@ -15,6 +15,7 @@ mod historical;
 mod identity;
 mod interchange;
 mod maintenance;
+mod management;
 pub mod registry;
 mod replay;
 mod retrieval;
@@ -28,6 +29,7 @@ pub use feedback::*;
 pub use historical::*;
 pub use identity::*;
 pub use maintenance::*;
+pub use management::*;
 pub use registry::{
     RegisteredWorkspace, RegistryError, RegistryListing, WorkspaceContext, WorkspaceRegistry,
 };
@@ -54,8 +56,8 @@ struct WorkspaceSession {
 
 impl WorkspaceSession {
     pub(crate) fn admit(&self, draft: ExperienceDraft, review: Review) -> io::Result<Experience> {
-        let experience = Self::prepare_experience(draft, review)?;
-        self.persist_experience(&experience, true)?;
+        let mut experience = Self::prepare_experience(draft, review)?;
+        self.persist_experience(&mut experience, true)?;
         Ok(experience)
     }
 
@@ -78,6 +80,12 @@ impl WorkspaceSession {
                 ));
             }
         };
+        if draft.title.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Experience title must not be blank",
+            ));
+        }
         if draft.content.trim().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -92,7 +100,11 @@ impl WorkspaceSession {
                 ));
             }
         }
+        let timestamp = system_time()?;
         let experience = Experience {
+            title: draft.title,
+            created_at: timestamp,
+            updated_at: timestamp,
             id: ExperienceId::new_v4(),
             content: draft.content,
             applicability: draft.applicability,
@@ -131,9 +143,12 @@ impl WorkspaceSession {
     /// Persists a new or replacement record, leaving a recovery marker until its index is current.
     pub(crate) fn persist_experience(
         &self,
-        experience: &Experience,
+        experience: &mut Experience,
         create: bool,
     ) -> io::Result<()> {
+        if let Some(previous) = self.read(experience.id)? {
+            maintain_experience_time(&previous, experience)?;
+        }
         // Invalidation must precede content replacement: a failed index write must never
         // allow retrieval to silently rank an Experience using its previous Applicability.
         let pending =
@@ -153,6 +168,27 @@ impl WorkspaceSession {
         })?;
         self.refresh_retrieval_summary(experience)
     }
+}
+
+fn system_time() -> io::Result<u64> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    u64::try_from(elapsed.as_millis()).map_err(io::Error::other)
+}
+
+// Keep wall-clock changes and same-tick writes from hiding a real later mutation.
+fn maintain_experience_time(previous: &Experience, next: &mut Experience) -> io::Result<()> {
+    if previous != next {
+        next.created_at = previous.created_at;
+        next.updated_at = system_time()?.max(
+            previous
+                .updated_at
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("Experience timestamp exhausted"))?,
+        );
+    }
+    Ok(())
 }
 
 fn valid_tag(tag: &str) -> bool {

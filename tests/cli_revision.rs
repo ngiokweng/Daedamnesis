@@ -49,6 +49,7 @@ fn fixture() -> (tempfile::TempDir, String) {
     let experience = workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect imports.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -22,8 +22,76 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .route("/api/workspaces", get(list_workspaces))
         .route("/api/workspaces/{name}/context", get(workspace_context))
+        .route("/api/workspaces/{name}/experiences", get(list_experiences))
+        .route(
+            "/api/workspaces/{name}/experiences/{id}",
+            get(experience_detail),
+        )
         .fallback(get(asset))
         .with_state(Arc::new(registry))
+}
+
+async fn list_experiences(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path(name): Path<String>,
+    query: Result<Query<crate::ManagementQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let context = match registry.open(&name) {
+        Ok(context) => context,
+        Err(error) => return registry_error(error),
+    };
+    let query = match query {
+        Ok(Query(query)) => query,
+        Err(error) => {
+            return knowledge_error(
+                &context.path,
+                io::Error::new(io::ErrorKind::InvalidInput, error.body_text()),
+            );
+        }
+    };
+    match crate::Workspace::open(&context.path)
+        .and_then(|workspace| workspace.list_experiences(query))
+    {
+        Ok(page) => {
+            Json(json!({"ok": true, "workspace": context.path, "result": page})).into_response()
+        }
+        Err(error) => knowledge_error(&context.path, error),
+    }
+}
+
+async fn experience_detail(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path((name, id)): Path<(String, String)>,
+) -> Response {
+    let context = match registry.open(&name) {
+        Ok(context) => context,
+        Err(error) => return registry_error(error),
+    };
+    let result = crate::ExperienceId::parse_str(&id)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Experience identity"))
+        .and_then(|id| crate::Workspace::open(&context.path)?.read_current(id))
+        .and_then(|record| {
+            record.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "unknown Experience identity")
+            })
+        });
+    match result {
+        Ok(record) => {
+            Json(json!({"ok": true, "workspace": context.path, "result": record})).into_response()
+        }
+        Err(error) => knowledge_error(&context.path, error),
+    }
+}
+
+fn knowledge_error(workspace: &std::path::Path, error: io::Error) -> Response {
+    let (status, code) = match error.kind() {
+        io::ErrorKind::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        io::ErrorKind::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
+        io::ErrorKind::WouldBlock => (StatusCode::CONFLICT, "stale_state"),
+        io::ErrorKind::AlreadyExists => (StatusCode::CONFLICT, "already_exists"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    (status, Json(json!({"ok": false, "workspace": workspace, "error": {"code": code, "message": error.to_string()}}))).into_response()
 }
 
 async fn list_workspaces(State(registry): State<Arc<WorkspaceRegistry>>) -> Response {
