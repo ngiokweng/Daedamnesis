@@ -94,3 +94,13 @@ tr.selected { background: var(--selected); }
 @media (width < 850px) { .workbench { grid-template-columns: 1fr; } .sidebar { border-inline-end: 0; padding: 1rem; } .sidebar nav { display: flex; } .sidebar .eyebrow, .sidebar-name, .sidebar-foot { display: none; } .table-split { grid-template-columns: 1fr; } .inspector { border-inline-start: 0; border-block-start: 1px solid var(--line); } }
 @media (width < 550px) { .app-header { padding: 1rem; } .app-header > .eyebrow { display: none; } .chooser { padding: 2.5rem 1rem 7rem; } .heading-row { flex-direction: column; gap: .5rem; } .workspace-body { padding: 1rem 1rem 7rem; } .breadcrumb { padding: 1rem; } .panel-heading { flex-direction: column; } }
 @media (pointer: coarse) { button, summary, .sidebar a { min-block-size: 44px; } }
+
+.registry-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; }
+.registration-form { margin-block: 1.5rem; padding: 1.5rem; border: 1px solid var(--control-line); border-radius: 6px; background: var(--panel); }
+.registration-form label { display: block; margin-block-start: 1.2rem; font-weight: 600; }
+.registration-form input { display: block; inline-size: 100%; min-block-size: 48px; padding: .6rem .75rem; color: var(--ink); background: var(--canvas); border: 1px solid var(--control-line); border-radius: 5px; font: inherit; font-size: max(1rem, 1em); }
+.field-hint { color: var(--muted); font-size: .85rem; margin-block: .2rem .4rem; }
+.registration-form input:user-invalid { border-color: light-dark(#a43b3b, #f2a396); }
+.unregister-trigger { margin-block-start: 1rem; font-size: .8rem; }
+.unregister-confirmation { margin-block-start: 1rem; padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
+button:disabled { cursor: wait; opacity: .65; }

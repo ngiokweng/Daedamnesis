@@ -49,8 +49,8 @@ impl Command {
                         ));
                     }
                     Some(path) => (PathBuf::from(path), "environment"),
-                    None => match listing.workspaces.iter().find(|workspace| workspace.current) {
-                        Some(workspace) => (workspace.path.clone(), "selected"),
+                    None => match registry.selected().map_err(CliError::from)? {
+                        Some(path) => (path, "selected"),
                         None => (user_data_directory()?.join("workspace"), "default"),
                     },
                 };

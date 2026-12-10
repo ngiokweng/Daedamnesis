@@ -29,6 +29,19 @@ fn get(address: &str, path: &str, host: &str) -> String {
     response
 }
 
+fn mutate(address: &str, method: &str, path: &str, body: Value) -> Value {
+    let body = serde_json::to_string(&body).unwrap();
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
 #[test]
 fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selection() {
     let root = tempfile::tempdir().unwrap();
@@ -86,6 +99,49 @@ fn packaged_gui_serves_registered_workspace_context_without_changing_cli_selecti
         std::fs::read(root.path().join("daedamnesis/workspaces.json")).unwrap(),
         before
     );
+
+    let fresh = root.path().join("fresh");
+    let response = mutate(
+        address,
+        "POST",
+        "/api/workspaces/initialize",
+        serde_json::json!({"name":"fresh", "path":fresh}),
+    );
+    assert_eq!(response["result"]["name"], "fresh");
+    assert_eq!(
+        response["workspace"],
+        serde_json::json!(fresh.canonicalize().unwrap())
+    );
+    let response = mutate(
+        address,
+        "DELETE",
+        "/api/workspaces/main/registration",
+        serde_json::json!({}),
+    );
+    assert_eq!(response["result"]["name"], "main");
+    assert_eq!(
+        registry.selected().unwrap(),
+        Some(knowledge.canonicalize().unwrap())
+    );
+    let response = mutate(
+        address,
+        "POST",
+        "/api/workspaces/register",
+        serde_json::json!({"name":"register", "path":knowledge}),
+    );
+    assert_eq!(response["result"]["name"], "register");
+    assert_eq!(
+        response["workspace"],
+        serde_json::json!(knowledge.canonicalize().unwrap())
+    );
+    assert_eq!(registry.list().unwrap().workspaces.len(), 2);
+    let response = mutate(
+        address,
+        "DELETE",
+        "/api/workspaces/register/registration",
+        serde_json::json!({}),
+    );
+    assert_eq!(response["result"]["name"], "register");
 
     let response = get(address, "/api/workspaces", "unrelated.example");
     assert!(response.starts_with("HTTP/1.1 403"), "{response}");

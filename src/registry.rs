@@ -52,7 +52,7 @@ pub struct RegistryListing {
     pub workspaces: Vec<RegisteredWorkspace>,
 }
 /// A validated workspace context, with no change to the CLI selection.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct WorkspaceContext {
     /// Registry name used to open this workspace.
     pub name: String,
@@ -90,9 +90,57 @@ impl WorkspaceRegistry {
         }
         .execute(&self.directory)
     }
+    /// Initializes a missing or empty absolute directory and registers it without selecting for CLI.
+    pub fn initialize_for_gui(
+        &self,
+        name: &str,
+        path: impl AsRef<Path>,
+    ) -> Result<WorkspaceContext, RegistryError> {
+        let listing = Command::InitializeForGui {
+            name: validate_name(name)?,
+            path: path.as_ref().to_owned(),
+        }
+        .execute(&self.directory)?;
+        let registered = listing
+            .workspaces
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .expect("successful initialization registers the workspace");
+        Ok(WorkspaceContext {
+            name: registered.name,
+            path: registered.path,
+        })
+    }
+    /// Registers an existing initialized absolute directory without changing the CLI selection.
+    pub fn register_for_gui(
+        &self,
+        name: &str,
+        path: impl AsRef<Path>,
+    ) -> Result<WorkspaceContext, RegistryError> {
+        let listing = Command::RegisterForGui {
+            name: validate_name(name)?,
+            path: path.as_ref().to_owned(),
+        }
+        .execute(&self.directory)?;
+        let registered = listing
+            .workspaces
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .expect("successful registration contains the workspace");
+        Ok(WorkspaceContext {
+            name: registered.name,
+            path: registered.path,
+        })
+    }
     /// Removes only the registration, clearing the saved name only when it was removed.
     pub fn remove(&self, name: &str) -> Result<RegistryListing, RegistryError> {
         Command::Remove(validate_name(name)?).execute(&self.directory)
+    }
+    /// Removes only a registration, retaining its data and the CLI's saved workspace path.
+    pub fn unregister_for_gui(&self, name: &str) -> Result<WorkspaceContext, RegistryError> {
+        let (_, removed) = Command::UnregisterForGui(validate_name(name)?)
+            .execute_with_context(&self.directory)?;
+        Ok(removed.expect("successful unregister returns the removed workspace"))
     }
     /// Validates and saves the CLI selection. Browser navigation must use `open` instead.
     pub fn select(&self, name: &str) -> Result<RegistryListing, RegistryError> {
@@ -101,6 +149,9 @@ impl WorkspaceRegistry {
     /// Reads the CLI saved path without applying environment or explicit overrides.
     pub fn selected(&self) -> Result<Option<PathBuf>, RegistryError> {
         let registry = Registry::read(&self.directory.join("workspaces.json"))?;
+        if let Some(path) = registry.saved_path {
+            return Ok(Some(path));
+        }
         registry
             .current
             .as_ref()
@@ -122,6 +173,10 @@ impl WorkspaceRegistry {
 #[serde(deny_unknown_fields)]
 struct Registry {
     current: Option<String>,
+    // GUI unregister keeps the CLI's original path, including when another
+    // workspace is later registered under the same name. Only CLI selection changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_path: Option<PathBuf>,
     workspaces: BTreeMap<String, PathBuf>,
 }
 impl Registry {
@@ -134,7 +189,8 @@ impl Registry {
                 .map(|(name, path)| RegisteredWorkspace {
                     name: name.clone(),
                     path: path.clone(),
-                    current: self.current.as_ref() == Some(name),
+                    current: self.current.as_ref() == Some(name)
+                        && self.saved_path.as_ref().is_none_or(|saved| saved == path),
                 })
                 .collect(),
         }
@@ -142,6 +198,9 @@ impl Registry {
 }
 enum Command {
     Add { name: String, path: PathBuf },
+    InitializeForGui { name: String, path: PathBuf },
+    RegisterForGui { name: String, path: PathBuf },
+    UnregisterForGui(String),
     Remove(String),
     Use(String),
     List,
@@ -149,6 +208,14 @@ enum Command {
 impl Command {
     /// Reads or atomically updates the registry; removal never touches knowledge files.
     fn execute(&self, directory: &Path) -> Result<RegistryListing, RegistryError> {
+        self.execute_with_context(directory)
+            .map(|(listing, _)| listing)
+    }
+
+    fn execute_with_context(
+        &self,
+        directory: &Path,
+    ) -> Result<(RegistryListing, Option<WorkspaceContext>), RegistryError> {
         let path = directory.join("workspaces.json");
         let mutation = !matches!(self, Self::List);
         // Hold a stable lock file through read-modify-publish so concurrent commands
@@ -168,7 +235,87 @@ impl Command {
             None
         };
         let mut registry = Registry::read(&path)?;
+        let mut context = None;
         match self {
+            Self::UnregisterForGui(name) => {
+                let path = registry.require(name)?.clone();
+                if registry.current.as_ref() == Some(name) && registry.saved_path.is_none() {
+                    registry.saved_path = Some(path.clone());
+                }
+                registry.workspaces.remove(name);
+                context = Some(WorkspaceContext {
+                    name: name.clone(),
+                    path,
+                });
+            }
+            Self::RegisterForGui { name, path } => {
+                if registry.workspaces.contains_key(name) {
+                    return Err(RegistryError {
+                        code: "already_exists",
+                        exit: 7,
+                        message: format!("workspace {name:?} is already registered"),
+                    });
+                }
+                if !path.is_absolute() {
+                    return Err(RegistryError::invalid(
+                        "GUI workspace paths must be absolute",
+                    ));
+                }
+                // Reject uninitialized directories before opening: even the core's
+                // recovery lock would otherwise leave a file in a rejected directory.
+                if !path.join("experiences").is_dir() {
+                    return Err(RegistryError {
+                        code: "invalid_workspace",
+                        exit: 4,
+                        message: format!(
+                            "{} is not initialized; initialize a new empty workspace or register an initialized directory",
+                            path.display()
+                        ),
+                    });
+                }
+                let path = checked_workspace(path)?;
+                if registry
+                    .workspaces
+                    .values()
+                    .any(|registered| registered == &path)
+                {
+                    return Err(RegistryError {
+                        code: "already_exists",
+                        exit: 7,
+                        message: format!("{} is already registered", path.display()),
+                    });
+                }
+                registry.workspaces.insert(name.clone(), path);
+            }
+            Self::InitializeForGui { name, path } => {
+                if registry.workspaces.contains_key(name) {
+                    return Err(RegistryError {
+                        code: "already_exists",
+                        exit: 7,
+                        message: format!("workspace {name:?} is already registered"),
+                    });
+                }
+                if !path.is_absolute() {
+                    return Err(RegistryError::invalid(
+                        "GUI workspace paths must be absolute",
+                    ));
+                }
+                match fs::read_dir(path) {
+                    Ok(mut entries) => {
+                        if entries.next().transpose().map_err(persistence)?.is_some() {
+                            return Err(RegistryError::invalid(
+                                "Initialize requires a missing or empty directory; register an existing initialized workspace instead",
+                            ));
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(persistence(error)),
+                }
+                Workspace::initialize(path).map_err(persistence)?;
+                registry
+                    .workspaces
+                    .insert(name.clone(), checked_workspace(path)?);
+            }
             Self::Add { name, path } => {
                 if registry.workspaces.contains_key(name) {
                     return Err(RegistryError {
@@ -188,11 +335,13 @@ impl Command {
                 registry.workspaces.remove(name);
                 if registry.current.as_ref() == Some(name) {
                     registry.current = None;
+                    registry.saved_path = None;
                 }
             }
             Self::Use(name) => {
                 checked_workspace(registry.require(name)?)?;
                 registry.current = Some(name.clone());
+                registry.saved_path = None;
             }
             Self::List => {}
         }
@@ -210,7 +359,7 @@ impl Command {
                 .and_then(|file| file.sync_all())
                 .map_err(persistence)?;
         }
-        Ok(registry.listing())
+        Ok((registry.listing(), context))
     }
 }
 impl Registry {
@@ -226,10 +375,14 @@ impl Registry {
             .workspaces
             .iter()
             .any(|(key, path)| validate_name(key).is_err() || !path.is_absolute())
+            || registry.current.as_ref().is_some_and(|name| {
+                validate_name(name).is_err()
+                    || (!registry.workspaces.contains_key(name) && registry.saved_path.is_none())
+            })
             || registry
-                .current
+                .saved_path
                 .as_ref()
-                .is_some_and(|name| !registry.workspaces.contains_key(name))
+                .is_some_and(|path| !path.is_absolute() || registry.current.is_none())
         {
             return Err(persistence(io::Error::new(
                 io::ErrorKind::InvalidData,

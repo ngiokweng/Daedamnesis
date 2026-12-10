@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 
 const executable = resolve('../target/debug', process.platform === 'win32' ? 'ddm.exe' : 'ddm');
 
-type Host = { url: string; root: string; cli: (...args: string[]) => any };
+type Host = { url: string; root: string; cli: (...args: string[]) => any; cliInput: (args: string[], input: unknown) => any };
 
 /** Starts a real packaged host with an isolated registry and real core workspaces. */
 export const test = base.extend<{ host: Host }>({
@@ -16,6 +16,7 @@ export const test = base.extend<{ host: Host }>({
     const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: root, XDG_DATA_HOME: root };
     delete env.DAEDAMNESIS_WORKSPACE;
     const cli = (...args: string[]) => JSON.parse(execFileSync(executable, args, { env, encoding: 'utf8' }));
+    const cliInput = (args: string[], input: unknown) => JSON.parse(execFileSync(executable, args, { env, input: JSON.stringify(input), encoding: 'utf8' }));
     for (const name of ['alpha', 'beta']) {
       cli('--workspace', join(root, name), 'init');
       cli('workspace', 'add', name, join(root, name));
@@ -33,7 +34,7 @@ export const test = base.extend<{ host: Host }>({
         child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Host exited ${code}: ${errors}`)); });
       });
       expect(ready.ok).toBe(true);
-      await use({ url: ready.result.url, root, cli });
+      await use({ url: ready.result.url, root, cli, cliInput });
     } finally {
       lines.close();
       child.kill();
