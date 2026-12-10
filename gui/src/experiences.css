@@ -21,6 +21,7 @@ button:disabled { opacity: .5; cursor: default; }
 .experience-metadata { margin-block-end: 1.5rem; }
 .experience-content { font: inherit; white-space: pre-wrap; padding: .85rem; }
 .experience-report-totals { min-inline-size: 15rem; font-size: .75rem; }
+.experience-report-totals > small { display: block; overflow-wrap: anywhere; margin-block-end: .4rem; }
 .experience-report-totals > span { display: block; margin-block-end: .4rem; }
 .report-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .7rem; }
 .report-metrics dd { margin-inline: 0; font-size: 1.3rem; }
