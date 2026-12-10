@@ -98,6 +98,8 @@ pub enum ReportStatus {
     Pending,
     /// Agent declared that the application succeeded.
     Success,
+    /// Agent declared failure with retained diagnostic Feedback.
+    Failure,
     /// Application was explicitly cancelled without an assessed outcome.
     Cancelled,
     /// Agent could not determine the application outcome.
@@ -110,6 +112,8 @@ pub enum ReportStatus {
 pub enum ReportOutcome {
     /// The Agent assessed the application as successful.
     Success,
+    /// Application failed; completion must atomically retain linked Feedback.
+    Failure,
     /// The registered application was cancelled.
     Cancelled,
     /// No success or failure could be determined.
@@ -121,6 +125,7 @@ impl ReportOutcome {
     pub fn status(self) -> ReportStatus {
         match self {
             Self::Success => ReportStatus::Success,
+            Self::Failure => ReportStatus::Failure,
             Self::Cancelled => ReportStatus::Cancelled,
             Self::Inconclusive => ReportStatus::Inconclusive,
         }
@@ -135,6 +140,46 @@ pub struct ReportCompletion {
     pub outcome: ReportOutcome,
     /// System terminal time in Unix milliseconds.
     pub completed_at: u64,
+    /// Required diagnostic evidence for Failure; absent for other original outcomes.
+    pub feedback_id: Option<FeedbackId>,
+}
+
+/// Failure observation; application identity and Bundle context come from retained evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureFeedbackDraft {
+    /// Concrete situation in which this selected application failed.
+    pub analysis_context: String,
+    /// Agent's initial diagnosis, independent of later human triage.
+    pub initial_category: FeedbackCategory,
+    /// Observed failure and supporting evidence.
+    pub observation: String,
+    /// Optional real trace matching the selected content; no trace is invented.
+    pub trace_id: Option<RetrievalTraceId>,
+    /// Optional result from an external runner of a selected Bundle version.
+    pub external_result: Option<ExternalBundleResult>,
+}
+
+/// Independent human interpretation; never changes the Agent's declared outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportInterpretation {
+    /// Reviewer declaration, rather than authenticated identity.
+    pub reviewer: String,
+    /// Human reading of the evidence, preserved separately from the Agent's claim.
+    pub interpretation: String,
+    /// System time of the interpretation in Unix milliseconds.
+    pub recorded_at: u64,
+}
+
+/// Human-supplied interpretation of application evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportInterpretationDraft {
+    /// Name of the reviewer.
+    pub reviewer: String,
+    /// Independent assessment and its rationale.
+    pub interpretation: String,
 }
 
 /// Lifetime application totals derived solely from persisted Agent Reports.
@@ -162,6 +207,7 @@ impl ReportMetrics {
             match report.status {
                 ReportStatus::Pending => metrics.pending += 1,
                 ReportStatus::Success => metrics.success += 1,
+                ReportStatus::Failure => metrics.failure += 1,
                 ReportStatus::Cancelled => metrics.cancelled += 1,
                 ReportStatus::Inconclusive => metrics.inconclusive += 1,
             }
@@ -198,6 +244,8 @@ pub struct AgentReport {
     pub status: ReportStatus,
     /// First terminal declaration. Completion retries never replace it.
     pub completion: Option<ReportCompletion>,
+    /// Append-only human readings, separate from original Agent declarations and totals.
+    pub interpretations: Vec<ReportInterpretation>,
 }
 
 /// Immutable selected evidence retained independently of bounded maintenance history.
@@ -217,6 +265,8 @@ pub struct ReportDetail {
     pub report: AgentReport,
     /// Complete application evidence.
     pub snapshot: ApplicationSnapshot,
+    /// Complete linked diagnostic submissions and their real optional traces.
+    pub linked_feedback: Vec<FeedbackDiagnostics>,
 }
 
 /// Workspace-scoped report filters and bounded page parameters.
@@ -388,11 +438,45 @@ impl WorkspaceSession {
     }
 
     pub(crate) fn stored_reports(&self) -> io::Result<Vec<AgentReport>> {
-        crate::interchange::records(
+        let reports = crate::interchange::records(
             &self.experiences.parent().unwrap().join("agent-reports"),
             false,
             |r: &AgentReport| r.id.to_string(),
-        )
+        )?;
+        for report in &reports {
+            crate::report_review::validate_report_declarations(report)?;
+            report.validate_activity()?;
+            if let Some(id) = report.completion.as_ref().and_then(|c| c.feedback_id) {
+                let feedback = self.read_feedback(id)?.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Failure references missing Feedback",
+                    )
+                })?;
+                let snapshot = self
+                    .application_snapshots()?
+                    .into_iter()
+                    .find(|s| s.id == report.snapshot_id)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Failure references missing snapshot",
+                        )
+                    })?;
+                let trace = feedback
+                    .trace_id
+                    .map(|id| self.read_retrieval_trace(id))
+                    .transpose()?
+                    .flatten();
+                crate::report_review::validate_linked_feedback(
+                    report,
+                    &snapshot,
+                    &feedback,
+                    trace.as_ref(),
+                )?;
+            }
+        }
+        Ok(reports)
     }
     pub(crate) fn application_snapshots(&self) -> io::Result<Vec<ApplicationSnapshot>> {
         crate::interchange::records(
@@ -565,6 +649,7 @@ impl Workspace {
                 started_at: crate::system_time()?,
                 status: ReportStatus::Pending,
                 completion: None,
+                interpretations: vec![],
             };
             effects.push(MutationEffect::Create {
                 path: PathBuf::from("agent-reports").join(format!("{}.json", report.id)),
@@ -588,12 +673,15 @@ impl Workspace {
     ) -> io::Result<IdentifiedOutcome<AgentReport>> {
         let session = self.session()?;
         session.identified(request_id, "report-complete/v1", &(id, outcome), || {
+            if outcome == ReportOutcome::Failure {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Failure requires linked Feedback; use complete_failed_report"));
+            }
             let mut report = session.stored_reports()?.into_iter().find(|r| r.id == id)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))?;
             if report.completion.is_some() || report.status != ReportStatus::Pending {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Agent Report already completed; retry the original request or use an explicit correction"));
             }
-            report.completion = Some(ReportCompletion { outcome, completed_at: crate::system_time()?.max(report.started_at) });
+            report.completion = Some(ReportCompletion { outcome, completed_at: crate::system_time()?.max(report.started_at), feedback_id: None });
             report.status = outcome.status();
             session.prepare_report_change(report)
         })
@@ -630,7 +718,28 @@ impl Workspace {
                 )
             })?;
         snapshot.selection.validate()?;
-        Ok(Some(ReportDetail { report, snapshot }))
+        let linked_feedback = crate::interchange::records(
+            &session
+                .experiences
+                .parent()
+                .unwrap()
+                .join("feedback/records"),
+            false,
+            |f: &Feedback| f.id.to_string(),
+        )?
+        .into_iter()
+        .filter(|f| f.report_id == Some(report.id))
+        .map(|f| {
+            session.feedback_diagnostics(f.id)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing linked Feedback")
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+        Ok(Some(ReportDetail {
+            report,
+            snapshot,
+            linked_feedback,
+        }))
     }
 
     /// Returns a bounded newest-first workspace report page with exact declaration filters.

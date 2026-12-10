@@ -31,6 +31,90 @@ fn body(output: &std::process::Output) -> Value {
 }
 
 #[test]
+fn failed_application_and_independent_review_replay_through_real_processes() {
+    let disk = tempfile::tempdir().unwrap();
+    let workspace = Workspace::initialize(disk.path()).unwrap();
+    let experience = workspace
+        .admit(
+            ExperienceDraft {
+                title: "Failure evidence".into(),
+                content: "Inspect imports".into(),
+                applicability: Applicability::default(),
+                tags: vec![],
+            },
+            Review::Human,
+        )
+        .unwrap();
+    let selection = workspace
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let report = workspace
+        .start_report(
+            "start",
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id: experience.id,
+                    content_id: selection.content_id,
+                    statistics_group: selection.statistics_group,
+                },
+                reason: "Identify runtime".into(),
+                agent: "agent".into(),
+                task: "task".into(),
+                session: "session".into(),
+            },
+        )
+        .unwrap()
+        .value;
+    let input = json!({"request_id":"failure","report_id":report.id,"outcome":"failure","feedback":{"analysis_context":"Packed PE","initial_category":"experience_content_error","observation":"Wrong compiler","trace_id":null,"external_result":null}});
+    let completed = run(disk.path(), &["report", "complete"], Some(&input));
+    assert!(completed.status.success(), "{}", body(&completed));
+    let retry = run(disk.path(), &["report", "complete"], Some(&input));
+    assert_eq!(body(&retry)["result"]["replayed"], true);
+    assert_eq!(
+        body(&completed)["result"]["report"],
+        body(&retry)["result"]["report"]
+    );
+    let review = json!({"request_id":"review","report_id":report.id,"reviewer":"Analyst","interpretation":"Agent claim is uncertain"});
+    let first = run(disk.path(), &["report", "interpret"], Some(&review));
+    assert!(first.status.success(), "{}", body(&first));
+    assert_eq!(
+        body(&run(disk.path(), &["report", "interpret"], Some(&review)))["result"]["replayed"],
+        true
+    );
+    let detail = body(&run(
+        disk.path(),
+        &["report", "read", &report.id.to_string()],
+        None,
+    ));
+    assert_eq!(
+        detail["result"]["linked_feedback"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        detail["result"]["report"]["interpretations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        detail["result"]["report"]["completion"]["outcome"],
+        "failure"
+    );
+    let metrics = body(&run(
+        disk.path(),
+        &["report", "metrics", &experience.id.to_string()],
+        None,
+    ));
+    assert_eq!(metrics["result"]["usage"], 1);
+    assert_eq!(metrics["result"]["failure"], 1);
+}
+
+#[test]
 fn report_start_works_without_host_and_replays_across_processes_with_workspace_isolation() {
     let local = tempfile::tempdir().unwrap();
     let workspace = Workspace::initialize(local.path()).unwrap();

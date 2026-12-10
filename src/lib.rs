@@ -19,6 +19,7 @@ mod maintenance;
 mod management;
 pub mod registry;
 mod replay;
+mod report_review;
 mod reports;
 mod retrieval;
 mod state;

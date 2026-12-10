@@ -29,6 +29,7 @@ pub(super) fn routes() -> Router<Arc<WorkspaceRegistry>> {
 struct CompletionInput {
     request_id: String,
     outcome: ReportOutcome,
+    feedback: Option<crate::FailureFeedbackDraft>,
 }
 
 async fn complete(
@@ -46,7 +47,21 @@ async fn complete(
         })?;
         let Json(input) =
             input.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.body_text()))?;
-        Workspace::open(&context.path)?.complete_report(&input.request_id, id, input.outcome)
+        let workspace = Workspace::open(&context.path)?;
+        match (input.outcome, input.feedback) {
+            (ReportOutcome::Failure, Some(feedback)) => {
+                workspace.complete_failed_report(&input.request_id, id, feedback)
+            }
+            (ReportOutcome::Failure, None) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Failure requires feedback",
+            )),
+            (_, Some(_)) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "feedback is only accepted for Failure",
+            )),
+            (_, None) => workspace.complete_report(&input.request_id, id, input.outcome),
+        }
     })();
     match result {
         Ok(result) => {

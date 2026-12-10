@@ -9,6 +9,7 @@ pub(super) enum Command {
     Selection(ExperienceId),
     Start(String, ReportStart),
     Complete(CompletionInput),
+    Interpret(InterpretationInput),
     Metrics(ExperienceId),
     Read(ReportId),
     List(ReportQuery),
@@ -20,6 +21,16 @@ pub(super) struct CompletionInput {
     request_id: String,
     report_id: ReportId,
     outcome: ReportOutcome,
+    feedback: Option<FailureFeedbackDraft>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InterpretationInput {
+    request_id: String,
+    report_id: ReportId,
+    reviewer: String,
+    interpretation: String,
 }
 
 fn input<T: for<'de> Deserialize<'de>>() -> Result<T, CliError> {
@@ -43,6 +54,7 @@ impl Command {
             }
             Some("list") if args.len() == 1 => Ok(Self::List(input()?)),
             Some("complete") if args.len() == 1 => Ok(Self::Complete(input()?)),
+            Some("interpret") if args.len() == 1 => Ok(Self::Interpret(input()?)),
             Some("metrics") if args.len() == 2 => Ok(Self::Metrics(
                 args[1]
                     .to_str()
@@ -73,10 +85,37 @@ impl Command {
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         match self {
             Self::Complete(input) => {
-                let result = workspace
-                    .complete_report(&input.request_id, input.report_id, input.outcome)
-                    .map_err(CliError::mutation)?;
+                let result = match (input.outcome, &input.feedback) {
+                    (ReportOutcome::Failure, Some(feedback)) => workspace.complete_failed_report(
+                        &input.request_id,
+                        input.report_id,
+                        feedback.clone(),
+                    ),
+                    (ReportOutcome::Failure, None) => {
+                        return Err(CliError::invalid("Failure requires feedback"));
+                    }
+                    (_, Some(_)) => {
+                        return Err(CliError::invalid("feedback is only accepted for Failure"));
+                    }
+                    (_, None) => {
+                        workspace.complete_report(&input.request_id, input.report_id, input.outcome)
+                    }
+                }
+                .map_err(CliError::mutation)?;
                 Ok(json!({"report":result.value,"replayed":result.replayed}))
+            }
+            Self::Interpret(input) => {
+                let result = workspace
+                    .interpret_report(
+                        &input.request_id,
+                        input.report_id,
+                        ReportInterpretationDraft {
+                            reviewer: input.reviewer.clone(),
+                            interpretation: input.interpretation.clone(),
+                        },
+                    )
+                    .map_err(CliError::mutation)?;
+                Ok(json!({"report": result.value, "replayed": result.replayed}))
             }
             Self::Metrics(id) => workspace
                 .read_report_metrics(*id)
@@ -126,7 +165,7 @@ impl Command {
 }
 
 pub(super) fn extend_help(help: &mut Value) {
-    help["commands"].as_array_mut().unwrap().push(json!({"usage":"report start|complete|list|read REPORT_ID|selection EXPERIENCE_ID|metrics EXPERIENCE_ID","description":"Register, complete and inspect retained Agent Reports; CLI works independently of the GUI host."}));
+    help["commands"].as_array_mut().unwrap().push(json!({"usage":"report start|complete|interpret|list|read REPORT_ID|selection EXPERIENCE_ID|metrics EXPERIENCE_ID","description":"Register, complete, review and inspect retained Agent Reports; CLI works independently of the GUI host."}));
     help["agent_reports"] = json!({
         "selection":"report selection EXPERIENCE_ID returns current complete application fields, exact Bundle-version context, content_id and statistics_group. content_id is portable exact-content identity, independent of maintenance state_token.",
         "start":{"request_id":"exact nonblank workspace-scoped retry identity","selection":{"source":"current","experience_id":"Experience UUID","content_id":"copy from report selection","statistics_group":"copy selected statistics_group from report selection"},"reason":"one concise sentence explaining use","agent":"reporting Agent identity","task":"analysis task identity","session":"analysis session identity"},
@@ -134,9 +173,10 @@ pub(super) fn extend_help(help: &mut Value) {
         "confirmation":"Only apply after a successful response with application_confirmed=true. On error or uncertain response, retry exactly the same request identity and payload. If success remains unconfirmed, suspend this application. Storage and registration errors are not Experience failures.",
         "replay":"Same request and payload returns the original report, even after edits. Reusing a request identity with different input fails with request_conflict. A stale current content_id or statistics_group fails explicitly; historical selections never silently point to current content.",
         "read":"report read REPORT_ID returns report and full immutable snapshot. A Pending report never expires or becomes Failure because time passes.",
-        "complete":{"request_id":"nonblank retry identity; reuse identical payload on uncertain response","report_id":"original report UUID","outcome":"success | cancelled | inconclusive"},
+        "complete":{"request_id":"nonblank retry identity; reuse identical payload on uncertain response","report_id":"original report UUID","outcome":"success | failure | cancelled | inconclusive","feedback":"required only for failure: {analysis_context, initial_category, observation, trace_id?, external_result?}; selected Experience and pins derive from report snapshot, optional real trace must match selected evidence"},
+        "interpret":{"request_id":"nonblank retry identity","report_id":"report UUID","reviewer":"human reviewer name","interpretation":"independent assessment and rationale; never changes Agent outcome or counts"},
         "completion":"Completion preserves original start, selected evidence and system completion time. Success requires no Feedback or failure category. Different results require a future explicit correction; never overwrite the original completion by retrying.",
         "metrics":"report metrics EXPERIENCE_ID derives lifetime usage, success, failure, pending, cancelled and inconclusive totals from all retained reports; each start counts once. Pending/Cancelled/Inconclusive contribute no success or failure.",
-        "list":{"agent":"optional exact identity","task":"optional exact identity","session":"optional exact identity","status":"optional pending | success | cancelled | inconclusive","experience_id":"optional Experience UUID","offset":0,"page_size":25}
+        "list":{"agent":"optional exact identity","task":"optional exact identity","session":"optional exact identity","status":"optional pending | success | failure | cancelled | inconclusive","experience_id":"optional Experience UUID","offset":0,"page_size":25}
     });
 }

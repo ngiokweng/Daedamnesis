@@ -184,6 +184,7 @@ impl Archive {
             require(reports.insert(report.id), "duplicate Agent Report identity")?;
             crate::reports::validate_start(&report.start)?;
             report.validate_activity()?;
+            crate::report_review::validate_report_declarations(report)?;
             require(
                 match &report.completion {
                     None => report.status == ReportStatus::Pending,
@@ -251,6 +252,40 @@ impl Archive {
                         "report source evidence or group disagrees",
                     )?;
                 }
+            }
+        }
+        for feedback in self.feedback.iter().filter(|f| f.report_id.is_some()) {
+            let report = self
+                .agent_reports
+                .iter()
+                .find(|r| Some(r.id) == feedback.report_id)
+                .ok_or_else(|| invalid("linked Feedback references missing Agent Report"))?;
+            let snapshot = snapshots
+                .get(&report.snapshot_id)
+                .ok_or_else(|| invalid("linked Feedback references missing snapshot"))?;
+            require(
+                report.completion.as_ref().and_then(|c| c.feedback_id) == Some(feedback.id),
+                "linked Feedback is not retained by a Failure declaration",
+            )?;
+            crate::report_review::validate_linked_feedback(
+                report,
+                snapshot,
+                feedback,
+                feedback
+                    .trace_id
+                    .and_then(|id| graph.traces.get(&id).copied()),
+            )?;
+        }
+        for report in &self.agent_reports {
+            if let Some(id) = report.completion.as_ref().and_then(|c| c.feedback_id) {
+                let feedback = graph
+                    .feedback
+                    .get(&id)
+                    .ok_or_else(|| invalid("Failure references missing Feedback"))?;
+                require(
+                    feedback.report_id == Some(report.id),
+                    "Failure Feedback references a different report",
+                )?;
             }
         }
         Ok(())
@@ -569,7 +604,7 @@ impl Graph<'_> {
         )?;
         crate::feedback::validate_feedback(report).map_err(invalid)?;
         self.pins(&report.bundle_references)?;
-        if let Some(id) = report.trace_id {
+        if let Some(id) = report.trace_id.filter(|_| report.report_id.is_none()) {
             let trace = self
                 .traces
                 .get(&id)

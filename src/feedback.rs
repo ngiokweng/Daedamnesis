@@ -124,6 +124,9 @@ pub struct Feedback {
     pub sequence: u64,
     /// Applied or expected Experience.
     pub experience_id: ExperienceId,
+    /// Failed application, absent for standalone retrieval or contextual observations.
+    #[serde(default)]
+    pub report_id: Option<crate::ReportId>,
     /// Concrete analysis context preserved as submitted.
     pub analysis_context: String,
     /// Observed usefulness preserved as submitted.
@@ -279,11 +282,24 @@ impl WorkspaceSession {
         }
         validate_external_result(&bundle_references, draft.external_result.as_ref())
             .map_err(input_error)?;
+        self.prepare_feedback_with_pins(draft, bundle_references, None)
+    }
+
+    pub(crate) fn prepare_feedback_with_pins(
+        &self,
+        draft: FeedbackDraft,
+        bundle_references: Vec<BundleReference>,
+        report_id: Option<crate::ReportId>,
+    ) -> io::Result<Feedback> {
+        validate_submission(&draft.analysis_context, &draft.observation).map_err(input_error)?;
+        validate_external_result(&bundle_references, draft.external_result.as_ref())
+            .map_err(input_error)?;
         let id = FeedbackId::new_v4();
         let feedback = Feedback {
             id,
             sequence: self.feedback_summary(draft.experience_id)?.total + 1,
             experience_id: draft.experience_id,
+            report_id,
             analysis_context: draft.analysis_context,
             outcome: draft.outcome,
             initial_category: draft.initial_category,
@@ -313,16 +329,6 @@ impl WorkspaceSession {
         Ok(Some(feedback))
     }
 
-    pub(crate) fn triage_feedback(
-        &self,
-        id: FeedbackId,
-        triage: FeedbackTriage,
-    ) -> io::Result<Feedback> {
-        let feedback = self.prepare_triage(id, triage)?;
-        self.persist_feedback(&feedback, false)?;
-        Ok(feedback)
-    }
-
     fn prepare_triage(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
         let mut feedback = self
             .read_feedback(id)?
@@ -335,7 +341,7 @@ impl WorkspaceSession {
         Ok(feedback)
     }
 
-    fn feedback_mutation(
+    pub(crate) fn feedback_mutation(
         &self,
         feedback: Feedback,
         create: bool,
@@ -360,6 +366,29 @@ impl WorkspaceSession {
             ],
             value: feedback,
         })
+    }
+
+    fn triage_mutation(
+        &self,
+        feedback: Feedback,
+    ) -> io::Result<crate::replay::PreparedMutation<Feedback>> {
+        let mut prepared = self.feedback_mutation(feedback, false)?;
+        if let Some(id) = prepared.value.report_id {
+            let report = self
+                .stored_reports()?
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "linked Feedback references missing Agent Report",
+                    )
+                })?;
+            let activity = self.prepare_report_change(report)?;
+            prepared.effects.extend(activity.effects);
+            prepared.dirty.extend(activity.dirty);
+        }
+        Ok(prepared)
     }
 
     pub(crate) fn feedback_diagnostics(
@@ -653,7 +682,8 @@ impl crate::Workspace {
 
     /// Records a reasoned diagnosis without changing any submitted field or underlying knowledge.
     pub fn triage_feedback(&self, id: FeedbackId, triage: FeedbackTriage) -> io::Result<Feedback> {
-        self.session()?.triage_feedback(id, triage)
+        self.triage_feedback_identified(&uuid::Uuid::new_v4().to_string(), id, triage)
+            .map(|outcome| outcome.value)
     }
 
     /// Records a diagnosis once per request and replays its original result after later triage.
@@ -669,7 +699,7 @@ impl crate::Workspace {
         let session = self.session()?;
         session.identified(request_id, "feedback/triage/v1", &(id, &triage), || {
             let feedback = session.prepare_triage(id, triage.clone())?;
-            session.feedback_mutation(feedback, false)
+            session.triage_mutation(feedback)
         })
     }
 
