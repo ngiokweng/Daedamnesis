@@ -8,8 +8,18 @@ use std::{ffi::OsString, io};
 pub(super) enum Command {
     Selection(ExperienceId),
     Start(String, ReportStart),
+    Complete(CompletionInput),
+    Metrics(ExperienceId),
     Read(ReportId),
     List(ReportQuery),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompletionInput {
+    request_id: String,
+    report_id: ReportId,
+    outcome: ReportOutcome,
 }
 
 fn input<T: for<'de> Deserialize<'de>>() -> Result<T, CliError> {
@@ -32,6 +42,15 @@ impl Command {
                 ))
             }
             Some("list") if args.len() == 1 => Ok(Self::List(input()?)),
+            Some("complete") if args.len() == 1 => Ok(Self::Complete(input()?)),
+            Some("metrics") if args.len() == 2 => Ok(Self::Metrics(
+                args[1]
+                    .to_str()
+                    .and_then(|s| ExperienceId::parse_str(s).ok())
+                    .ok_or_else(|| {
+                        CliError::invalid("report metrics requires an Experience UUID")
+                    })?,
+            )),
             Some("read") if args.len() == 2 => Ok(Self::Read(
                 args[1]
                     .to_str()
@@ -47,12 +66,28 @@ impl Command {
                     })?,
             )),
             _ => Err(CliError::invalid(
-                "expected report start|list (JSON stdin), report read REPORT_ID, or report selection EXPERIENCE_ID",
+                "expected report start|complete|list (JSON stdin), report read REPORT_ID, or report selection|metrics EXPERIENCE_ID",
             )),
         }
     }
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         match self {
+            Self::Complete(input) => {
+                let result = workspace
+                    .complete_report(&input.request_id, input.report_id, input.outcome)
+                    .map_err(CliError::mutation)?;
+                Ok(json!({"report":result.value,"replayed":result.replayed}))
+            }
+            Self::Metrics(id) => workspace
+                .read_report_metrics(*id)
+                .map_err(CliError::mutation)?
+                .map(|metrics| json!(metrics))
+                .ok_or_else(|| {
+                    CliError::mutation(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Experience not found",
+                    ))
+                }),
             Self::Start(id, start) => {
                 let result = workspace
                     .start_report(id, start.clone())
@@ -91,7 +126,7 @@ impl Command {
 }
 
 pub(super) fn extend_help(help: &mut Value) {
-    help["commands"].as_array_mut().unwrap().push(json!({"usage":"report start|list|read REPORT_ID|selection EXPERIENCE_ID","description":"Register a declared application before use and inspect retained Agent Reports; CLI works independently of the GUI host."}));
+    help["commands"].as_array_mut().unwrap().push(json!({"usage":"report start|complete|list|read REPORT_ID|selection EXPERIENCE_ID|metrics EXPERIENCE_ID","description":"Register, complete and inspect retained Agent Reports; CLI works independently of the GUI host."}));
     help["agent_reports"] = json!({
         "selection":"report selection EXPERIENCE_ID returns current complete application fields, exact Bundle-version context, content_id and statistics_group. content_id is portable exact-content identity, independent of maintenance state_token.",
         "start":{"request_id":"exact nonblank workspace-scoped retry identity","selection":{"source":"current","experience_id":"Experience UUID","content_id":"copy from report selection","statistics_group":"copy selected statistics_group from report selection"},"reason":"one concise sentence explaining use","agent":"reporting Agent identity","task":"analysis task identity","session":"analysis session identity"},
@@ -99,6 +134,9 @@ pub(super) fn extend_help(help: &mut Value) {
         "confirmation":"Only apply after a successful response with application_confirmed=true. On error or uncertain response, retry exactly the same request identity and payload. If success remains unconfirmed, suspend this application. Storage and registration errors are not Experience failures.",
         "replay":"Same request and payload returns the original report, even after edits. Reusing a request identity with different input fails with request_conflict. A stale current content_id or statistics_group fails explicitly; historical selections never silently point to current content.",
         "read":"report read REPORT_ID returns report and full immutable snapshot. A Pending report never expires or becomes Failure because time passes.",
-        "list":{"agent":"optional exact identity","task":"optional exact identity","session":"optional exact identity","status":"optional pending","experience_id":"optional Experience UUID","offset":0,"page_size":25}
+        "complete":{"request_id":"nonblank retry identity; reuse identical payload on uncertain response","report_id":"original report UUID","outcome":"success | cancelled | inconclusive"},
+        "completion":"Completion preserves original start, selected evidence and system completion time. Success requires no Feedback or failure category. Different results require a future explicit correction; never overwrite the original completion by retrying.",
+        "metrics":"report metrics EXPERIENCE_ID derives lifetime usage, success, failure, pending, cancelled and inconclusive totals from all retained reports; each start counts once. Pending/Cancelled/Inconclusive contribute no success or failure.",
+        "list":{"agent":"optional exact identity","task":"optional exact identity","session":"optional exact identity","status":"optional pending | success | cancelled | inconclusive","experience_id":"optional Experience UUID","offset":0,"page_size":25}
     });
 }

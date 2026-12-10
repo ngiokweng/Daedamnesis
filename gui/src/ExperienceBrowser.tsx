@@ -4,6 +4,7 @@ import { ExperienceDetails, SystemTime } from './ExperienceDetails';
 import { ExperienceEditor } from './ExperienceEditor';
 import { LifecycleControls } from './LifecycleControls';
 import { PinControls } from './PinControls';
+import { ExperienceMetrics, ReportEvidenceLink } from './ExperienceMetrics';
 import { experiencesUrl, type CurrentExperience, type ManagementPage } from './experiences';
 
 type Filters = { search: string; lifecycle: string; sort: string; pageSize: string };
@@ -80,10 +81,11 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
       <div className="table-split experience-split">
         <div className="experience-list">
           <div className="table-wrap experience-table" role="region" aria-label="Experiences table" tabIndex={0} aria-busy={loading}>
-            <table><caption className="visually-hidden">Experiences in {workspace}</caption><thead><tr><th scope="col">Title</th><th scope="col">Lifecycle</th><th scope="col">Updated</th></tr></thead><tbody>
+            <table><caption className="visually-hidden">Experiences in {workspace}</caption><thead><tr><th scope="col">Title</th><th scope="col">Lifecycle</th><th scope="col">Updated</th><th scope="col">Lifetime reports</th></tr></thead><tbody>
               {page?.items.map(experience => <tr key={experience.id} className={selected === experience.id ? 'selected' : ''}>
                 <th scope="row"><button type="button" className="item-title" aria-pressed={selected === experience.id} onClick={() => setSelected(experience.id)}>{experience.title}</button><div className="experience-tags">{experience.tags.join(', ')}</div></th>
                 <td><span className="badge">{experience.lifecycle}</span></td><td><SystemTime value={experience.updated_at} /></td>
+                <td className="experience-report-totals"><span>Usage {experience.report_metrics.usage} · Success {experience.report_metrics.success} · Failure {experience.report_metrics.failure}</span><span>Pending {experience.report_metrics.pending} · Cancelled {experience.report_metrics.cancelled} · Inconclusive {experience.report_metrics.inconclusive}</span><ReportEvidenceLink workspace={workspace} experienceId={experience.id} title={experience.title} /></td>
               </tr>)}
             </tbody></table>
             {page?.items.length === 0 && <p className="empty">{page.total ? 'No records on this page. Return to the first page or refresh your query.' : 'No Experiences match this query.'}</p>}
@@ -100,7 +102,8 @@ export function ExperienceBrowser({ workspace }: { workspace: string }) {
           {selected && !current && !detailError && <p>Opening Experience…</p>}
           {detailError && <p role="alert" className="error">{detailError}</p>}
           {current && <ExperienceDetails current={current} onEdit={editor ? undefined : () => { setSaved(''); setEditor({ key: crypto.randomUUID(), current }); }} />}
-          {current && <LifecycleControls key={current.experience.id} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
+          {current && <ExperienceMetrics key={`metrics-${current.experience.id}`} workspace={workspace} experienceId={current.experience.id} title={current.experience.title} />}
+          {current && <LifecycleControls key={`lifecycle-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
           {current && <PinControls key={`pins-${current.experience.id}`} workspace={workspace} current={current} onChanged={value => { setCurrent(previous => previous?.experience.id === value.experience.id ? value : previous); setListRefresh(value => value + 1); }} />}
         </aside>
       </div>

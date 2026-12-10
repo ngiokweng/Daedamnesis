@@ -4,8 +4,8 @@ import { SystemTime } from './ExperienceDetails';
 import { reportsUrl, type ReportPage, type ReportDetail } from './reports';
 import './reports.css';
 
-type Filters = { agent: string; task: string; session: string; status: string; page_size: string };
-const initialFilters: Filters = { agent: '', task: '', session: '', status: '', page_size: '25' };
+type Filters = { agent: string; task: string; session: string; experience_id: string; status: string; page_size: string };
+const initialFilters: Filters = { agent: '', task: '', session: '', experience_id: new URLSearchParams(window.location.search).get('experience_id') ?? '', status: '', page_size: '25' };
 
 /** Reads bounded report pages and immutable selected evidence from the shared Workspace core. */
 export function ReportBrowser({ workspace }: { workspace: string }) {
@@ -23,7 +23,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
   useEffect(() => {
     const abort = new AbortController();
     const params = new URLSearchParams({ offset: String(query.offset), page_size: query.filters.page_size });
-    for (const key of ['agent', 'task', 'session', 'status'] as const) if (query.filters[key]) params.set(key, query.filters[key]);
+    for (const key of ['agent', 'task', 'session', 'experience_id', 'status'] as const) if (query.filters[key]) params.set(key, query.filters[key]);
     setLoading(true); setError('');
     get<ReportPage>(`${reportsUrl(workspace)}?${params}`, abort.signal).then(result => { setPage(result); setLoading(false); }).catch(error => {
       if (!abort.signal.aborted) { setError(error.message); setLoading(false); }
@@ -39,7 +39,7 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
       if (!abort.signal.aborted) setDetailError(error.message);
     });
     return () => abort.abort();
-  }, [workspace, selected]);
+  }, [workspace, selected, refresh]);
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setQuery({ filters: { ...filters }, offset: 0 });
@@ -49,7 +49,8 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
     <search>
       <form className="experience-filters report-filters" aria-label="Filter Agent Reports" action={reportsUrl(workspace)} method="get" onSubmit={apply}>
         {(['agent', 'task', 'session'] as const).map(key => <div key={key}><label htmlFor={`report-${key}`}>{key[0].toUpperCase() + key.slice(1)} identity</label><input id={`report-${key}`} name={key} value={filters[key]} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setFilters({ ...filters, [key]: event.target.value })} /></div>)}
-        <div><label htmlFor="report-status">Report status</label><select id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option></select></div>
+        <div><label htmlFor="report-experience">Experience identity</label><input id="report-experience" name="experience_id" value={filters.experience_id} autoCapitalize="none" spellCheck={false} onChange={event => setFilters({ ...filters, experience_id: event.target.value })} /></div>
+        <div><label htmlFor="report-status">Report status</label><select id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option><option value="success">Success</option><option value="cancelled">Cancelled</option><option value="inconclusive">Inconclusive</option></select></div>
         <div><label htmlFor="report-page-size">Reports per page</label><select id="report-page-size" name="page_size" value={filters.page_size} onChange={event => setFilters({ ...filters, page_size: event.target.value })}><option>10</option><option>25</option><option>50</option><option>100</option></select></div>
         <button type="submit">Apply filters</button><button type="button" onClick={() => setRefresh(v => v + 1)} disabled={loading}>Refresh</button>
       </form>
@@ -59,10 +60,10 @@ export function ReportBrowser({ workspace }: { workspace: string }) {
     <div className="workspace-panel"><div className="table-split experience-split">
       <div className="experience-list">
         <div className="table-wrap experience-table report-table" role="region" aria-label="Agent Reports table" tabIndex={0} aria-busy={loading}>
-          <table><caption className="visually-hidden">Agent Reports in {workspace}, newest starts first</caption><thead><tr><th scope="col">Reason</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col">Started</th></tr></thead><tbody>
+          <table><caption className="visually-hidden">Agent Reports in {workspace}, newest starts first</caption><thead><tr><th scope="col">Reason</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Ended</th></tr></thead><tbody>
             {page?.items.map(report => <tr key={report.id} className={selected === report.id ? 'selected' : ''}>
               <th scope="row"><button type="button" className="item-title" aria-pressed={selected === report.id} onClick={() => setSelected(report.id)}>{report.start.reason}<span className="report-number"> · #{report.sequence}</span></button><div className="experience-tags">{report.start.task} / {report.start.session}</div></th>
-              <td>{report.start.agent}</td><td><span className="badge">{report.status[0].toUpperCase() + report.status.slice(1)}</span></td><td><SystemTime value={report.started_at} /></td>
+              <td>{report.start.agent}</td><td><span className="badge">{report.status[0].toUpperCase() + report.status.slice(1)}</span></td><td><SystemTime value={report.started_at} /></td><td>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</td>
             </tr>)}
           </tbody></table>
           {!page && loading && <p className="empty">Opening Agent Reports…</p>}
@@ -93,6 +94,7 @@ function ReportEvidence({ detail }: { detail: ReportDetail }) {
   return <>
     <p className="eyebrow">AGENT REPORT</p><h2>{content.title}</h2><p><span className="badge">{report.status[0].toUpperCase() + report.status.slice(1)}</span></p>
     <p>{report.start.reason}</p>
+    <dl className="experience-metadata"><dt>Original completion</dt><dd>{report.completion?.outcome ?? 'Awaiting declaration'}</dd><dt>Ended</dt><dd>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</dd></dl>
     <dl className="experience-metadata"><dt>Report identity</dt><dd><code>{report.id}</code></dd><dt>Agent</dt><dd>{report.start.agent}</dd><dt>Task</dt><dd>{report.start.task}</dd><dt>Session</dt><dd>{report.start.session}</dd><dt>Started</dt><dd><SystemTime value={report.started_at} /></dd><dt>Original workspace</dt><dd><code>{report.workspace}</code></dd></dl>
     <p className="availability">The Agent registered this application before use. Pending records await a completion declaration; elapsed time does not imply failure.</p>
     <h3>Selected content</h3><pre className="experience-content">{content.content}</pre>
