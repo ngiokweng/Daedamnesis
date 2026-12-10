@@ -26,6 +26,89 @@ struct Archive {
 }
 
 impl WorkspaceSession {
+    /// Visits domain relationships in the complete validated graph, including retained
+    /// full results and excluded candidates. Prose and caller identity strings are not edges.
+    pub(crate) fn experience_reference_records(
+        &self,
+        id: ExperienceId,
+    ) -> io::Result<Vec<ExperienceReference>> {
+        let archive = self.archive()?;
+        archive.validate()?;
+        let mut references = Vec::new();
+        let mut retain = |collection: &str, record_id: String, referenced: bool| {
+            if referenced {
+                references.push(ExperienceReference {
+                    collection: collection.into(),
+                    record_id,
+                });
+            }
+        };
+        let origin = |experience: &Experience| {
+            experience
+                .split_origin
+                .as_ref()
+                .is_some_and(|o| o.source_experience == id)
+        };
+        let conflict = |conflict: &ExperienceConflict| conflict.left == id || conflict.right == id;
+        for experience in &archive.experiences {
+            retain(
+                "experiences",
+                experience.id.to_string(),
+                experience.id != id && origin(experience),
+            );
+        }
+        for feedback in &archive.feedback {
+            retain(
+                "feedback",
+                feedback.id.to_string(),
+                feedback.experience_id == id
+                    || feedback
+                        .maintenance_event
+                        .as_ref()
+                        .is_some_and(|event| event.experience_id == id),
+            );
+        }
+        for trace in &archive.traces {
+            retain(
+                "traces",
+                trace.id.to_string(),
+                trace.candidates.iter().any(|c| c.experience_id == id)
+                    || trace.results.iter().any(|r| {
+                        r.experience.id == id
+                            || origin(&r.experience)
+                            || r.conflicts
+                                .entries
+                                .iter()
+                                .any(|c| conflict(&c.conflict) || c.peer.experience_id == id)
+                    }),
+            );
+        }
+        for declaration in &archive.conflicts {
+            retain(
+                "conflicts",
+                declaration.id.to_string(),
+                conflict(declaration),
+            );
+        }
+        // A report owns its completion/corrections and their evidence relationships. Its
+        // original Experience edge remains retained regardless of effective outcome.
+        for report in &archive.agent_reports {
+            retain(
+                "agent_reports",
+                report.id.to_string(),
+                report.experience_id == id,
+            );
+        }
+        for snapshot in &archive.application_snapshots {
+            retain(
+                "application_snapshots",
+                snapshot.id.to_string(),
+                snapshot.selection.experience.experience_id == id,
+            );
+        }
+        Ok(references)
+    }
+
     /// Reads exact versions once, validating paths and merging equal legacy copies.
     pub(crate) fn stored_bundle_versions(&self) -> io::Result<Vec<BundleVersion>> {
         merge(

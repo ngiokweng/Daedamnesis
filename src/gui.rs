@@ -18,6 +18,7 @@ use serde_json::json;
 
 use crate::{RegistryError, WorkspaceRegistry};
 
+mod deletion;
 mod editing;
 mod lifecycle;
 
@@ -45,6 +46,10 @@ pub fn router(registry: WorkspaceRegistry) -> Router {
         .route(
             "/api/workspaces/{name}/experiences/{id}/lifecycle",
             post(lifecycle::transition),
+        )
+        .route(
+            "/api/workspaces/{name}/experiences/{id}/permanent-delete",
+            post(deletion::remove),
         )
         .fallback(get(asset))
         .with_state(Arc::new(registry))

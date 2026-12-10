@@ -2,6 +2,7 @@
 
 mod applicability;
 mod conflict;
+mod deletion;
 mod feedback;
 mod historical;
 mod interchange;
@@ -52,6 +53,7 @@ enum Operation {
     DeclareConflict(conflict::Declaration),
     UpdateContent(ContentUpdateInput),
     SetBundlePins(pins::Input),
+    DeleteExperience(deletion::Input),
     Report(reports::Command),
 }
 
@@ -205,6 +207,9 @@ impl Request {
             (Some("init"), 1) => Operation::Initialize,
             (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
             (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
+            (Some("delete-experience"), 1) => {
+                Operation::DeleteExperience(deletion::Input::parse()?)
+            }
             (Some("open"), 1) => Operation::Open,
             (Some("declare-conflict"), 1) => {
                 Operation::DeclareConflict(conflict::Declaration::parse()?)
@@ -322,6 +327,7 @@ impl Request {
             Operation::Report(command) => command.execute(&workspace),
             Operation::FullRead(input) => input.execute(&workspace),
             Operation::SetBundlePins(input) => input.execute(&workspace),
+            Operation::DeleteExperience(input) => input.execute(&workspace),
             Operation::Applicability(command) => command.execute(&workspace),
             Operation::DeclareConflict(command) => command.execute(&workspace),
             Operation::UpdateContent(input) => {
@@ -460,6 +466,7 @@ fn help() -> Value {
     interchange::extend_help(&mut help);
     applicability::extend_help(&mut help);
     pins::extend_help(&mut help);
+    deletion::extend_help(&mut help);
     conflict::extend_help(&mut help);
     skills::extend_help(&mut help);
     workspaces::extend_help(&mut help);
