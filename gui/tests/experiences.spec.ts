@@ -1,10 +1,8 @@
 import { test, expect } from './fixtures';
-import { execFileSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 test('complete Experience browsing keeps workspace, query, selection and reading position across themes', async ({ page, context, host }) => {
-  const executable = resolve('../target/debug', process.platform === 'win32' ? 'ddm.exe' : 'ddm');
-  const submit = (workspace: string, command: string, input: unknown) => JSON.parse(execFileSync(executable, ['--workspace', join(host.root, workspace), command], { input: JSON.stringify(input), encoding: 'utf8' })).result;
+  const submit = (workspace: string, command: string, input: unknown) => host.cliInput(['--workspace', join(host.root, workspace), command], input).result;
   let last: any;
   for (let index = 0; index < 103; index++) {
     last = submit('alpha', 'admit', { title: `Import ${String(index).padStart(3, '0')}`, content: `Detailed import method ${index}.\n\n${'Follow imports and inspect their callers.\n'.repeat(60)}`, applicability: { facets: { platform: 'linux' }, conditions: ['Symbols available'] }, tags: ['imports'], review: 'human' }).experience;

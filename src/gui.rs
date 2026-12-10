@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get, post},
 };
 use include_dir::{Dir, include_dir};
 use serde_json::json;
@@ -21,6 +21,12 @@ static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/gui/dist");
 pub fn router(registry: WorkspaceRegistry) -> Router {
     Router::new()
         .route("/api/workspaces", get(list_workspaces))
+        .route("/api/workspaces/initialize", post(initialize_workspace))
+        .route("/api/workspaces/register", post(register_workspace))
+        .route(
+            "/api/workspaces/{name}/registration",
+            delete(unregister_workspace),
+        )
         .route("/api/workspaces/{name}/context", get(workspace_context))
         .route("/api/workspaces/{name}/experiences", get(list_experiences))
         .route(
@@ -92,6 +98,43 @@ fn knowledge_error(workspace: &std::path::Path, error: io::Error) -> Response {
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
     (status, Json(json!({"ok": false, "workspace": workspace, "error": {"code": code, "message": error.to_string()}}))).into_response()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistrationInput {
+    name: String,
+    path: std::path::PathBuf,
+}
+
+async fn initialize_workspace(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Json(input): Json<RegistrationInput>,
+) -> Response {
+    workspace_result(registry.initialize_for_gui(&input.name, &input.path))
+}
+
+async fn register_workspace(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Json(input): Json<RegistrationInput>,
+) -> Response {
+    workspace_result(registry.register_for_gui(&input.name, &input.path))
+}
+
+async fn unregister_workspace(
+    State(registry): State<Arc<WorkspaceRegistry>>,
+    Path(name): Path<String>,
+) -> Response {
+    workspace_result(registry.unregister_for_gui(&name))
+}
+
+fn workspace_result(result: Result<crate::WorkspaceContext, RegistryError>) -> Response {
+    match result {
+        Ok(context) => {
+            Json(json!({"ok":true, "workspace":context.path, "result":context})).into_response()
+        }
+        Err(error) => registry_error(error),
+    }
 }
 
 async fn list_workspaces(State(registry): State<Arc<WorkspaceRegistry>>) -> Response {

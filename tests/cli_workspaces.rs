@@ -187,6 +187,24 @@ fn removal_preserves_files_and_clears_only_the_removed_selection() {
 }
 
 #[test]
+fn gui_unregister_keeps_cli_current_and_effective_workspace_consistent() {
+    let user = User::new();
+    let selected = user.initialize("selected");
+    let replacement = user.initialize("replacement");
+    user.run(&["workspace", "add", "main", "selected"]);
+    let registry = daedamnesis::WorkspaceRegistry::at(user.root.path().join("daedamnesis"));
+    registry.unregister_for_gui("main").unwrap();
+    registry.register_for_gui("main", &replacement).unwrap();
+    assert_eq!(
+        user.run(&["workspace", "current"])["result"],
+        json!({"current":"main", "path": selected, "source":"selected"})
+    );
+    assert_eq!(user.run(&["open"])["workspace"], json!(selected));
+    user.run(&["workspace", "use", "main"]);
+    assert_eq!(user.run(&["open"])["workspace"], json!(replacement));
+}
+
+#[test]
 fn empty_registry_inspection_and_help_have_no_filesystem_side_effects() {
     let user = User::new();
     assert_eq!(
