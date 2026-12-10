@@ -140,17 +140,18 @@ impl WorkspaceSession {
         let mut snapshot_ids = BTreeMap::new();
         for snapshot in incoming.application_snapshots {
             let incoming_id = snapshot.id;
-            // UUID collisions still reject altered evidence, even when another equal copy exists.
-            if let Some(existing) = snapshots.iter().find(|s| s.id == snapshot.id) {
+            // Existing destination references (including older duplicate evidence) must stay
+            // stable on reimport; the same UUID with altered evidence is still a collision.
+            let canonical = if let Some(existing) = snapshots.iter().find(|s| s.id == snapshot.id) {
                 require(
                     existing == &snapshot,
                     "conflicting Application Snapshot identity",
                 )?;
-            }
-            // Destination identities stay stable; sharing depends on complete, group-free evidence.
-            let canonical = if let Some(existing) =
+                existing.id
+            } else if let Some(existing) =
                 snapshots.iter().find(|s| s.selection == snapshot.selection)
             {
+                // New identities share complete, group-free evidence with the destination.
                 existing.id
             } else {
                 let id = snapshot.id;
