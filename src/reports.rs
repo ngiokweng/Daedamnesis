@@ -352,16 +352,31 @@ impl ApplicationContent {
 
 impl WorkspaceSession {
     pub(crate) fn next_report_activity_sequence(&self) -> io::Result<u64> {
-        self.stored_reports()?.iter().map(|r| r.activity_sequence).max().unwrap_or(0)
-            .checked_add(1).ok_or_else(|| io::Error::other("report activity sequence exhausted"))
+        self.stored_reports()?
+            .iter()
+            .map(|r| r.activity_sequence)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("report activity sequence exhausted"))
     }
 
     // One prepared decision lets future linked Feedback compose with the report under this lock.
-    pub(crate) fn prepare_report_change(&self, mut report: AgentReport) -> io::Result<PreparedMutation<AgentReport>> {
-        let previous = self.stored_reports()?.into_iter().find(|r| r.id == report.id)
+    pub(crate) fn prepare_report_change(
+        &self,
+        mut report: AgentReport,
+    ) -> io::Result<PreparedMutation<AgentReport>> {
+        let previous = self
+            .stored_reports()?
+            .into_iter()
+            .find(|r| r.id == report.id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Agent Report not found"))?;
         report.activity_sequence = self.next_report_activity_sequence()?;
-        report.activity.push(ReportActivity { sequence: report.activity_sequence, previous_status: Some(previous.status), status: report.status });
+        report.activity.push(ReportActivity {
+            sequence: report.activity_sequence,
+            previous_status: Some(previous.status),
+            status: report.status,
+        });
         Ok(PreparedMutation {
             effects: vec![MutationEffect::Replace {
                 path: PathBuf::from("agent-reports").join(format!("{}.json", report.id)),
@@ -537,7 +552,11 @@ impl Workspace {
                 id: ReportId::new_v4(),
                 sequence,
                 activity_sequence,
-                activity: vec![ReportActivity { sequence: activity_sequence, previous_status: None, status: ReportStatus::Pending }],
+                activity: vec![ReportActivity {
+                    sequence: activity_sequence,
+                    previous_status: None,
+                    status: ReportStatus::Pending,
+                }],
                 workspace: self.root.clone(),
                 experience_id: snapshot.selection.experience.experience_id,
                 snapshot_id: snapshot.id,
@@ -561,7 +580,12 @@ impl Workspace {
 
     /// Completes the original report once; retry the identical request after an uncertain response.
     /// A different request cannot replace an existing completion; later changes require a correction.
-    pub fn complete_report(&self, request_id: &str, id: ReportId, outcome: ReportOutcome) -> io::Result<IdentifiedOutcome<AgentReport>> {
+    pub fn complete_report(
+        &self,
+        request_id: &str,
+        id: ReportId,
+        outcome: ReportOutcome,
+    ) -> io::Result<IdentifiedOutcome<AgentReport>> {
         let session = self.session()?;
         session.identified(request_id, "report-complete/v1", &(id, outcome), || {
             let mut report = session.stored_reports()?.into_iter().find(|r| r.id == id)
@@ -578,8 +602,15 @@ impl Workspace {
     /// Derives lifetime totals across every selected content group, or None for an unknown Experience.
     pub fn read_report_metrics(&self, id: ExperienceId) -> io::Result<Option<ReportMetrics>> {
         let session = self.session()?;
-        if session.read(id)?.is_none() { return Ok(None); }
-        Ok(Some(ReportMetrics::from_reports(session.stored_reports()?.iter().filter(|r| r.experience_id == id))))
+        if session.read(id)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(ReportMetrics::from_reports(
+            session
+                .stored_reports()?
+                .iter()
+                .filter(|r| r.experience_id == id),
+        )))
     }
 
     /// Reads a report with its retained full snapshot; missing reports return None.
@@ -611,7 +642,11 @@ impl Workspace {
             ));
         }
         let mut reports = self.session()?.stored_reports()?;
-        let activity_cursor = reports.iter().map(|r| r.activity_sequence).max().unwrap_or(0);
+        let activity_cursor = reports
+            .iter()
+            .map(|r| r.activity_sequence)
+            .max()
+            .unwrap_or(0);
         reports.retain(|r| {
             query.agent.as_ref().is_none_or(|v| v == &r.start.agent)
                 && query.task.as_ref().is_none_or(|v| v == &r.start.task)

@@ -132,7 +132,9 @@ impl Workspace {
             .skip(query.offset)
             .take(query.page_size)
             .map(|e| ManagedExperience {
-                report_metrics: crate::ReportMetrics::from_reports(reports.iter().filter(|r| r.experience_id == e.id)),
+                report_metrics: crate::ReportMetrics::from_reports(
+                    reports.iter().filter(|r| r.experience_id == e.id),
+                ),
                 id: e.id,
                 title: e.title,
                 lifecycle: e.lifecycle,
