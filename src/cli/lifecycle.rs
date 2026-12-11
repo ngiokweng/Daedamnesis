@@ -1,14 +1,12 @@
 //! JSON adaptation for explicit lifecycle maintenance and retained recovery history.
 
-use std::io;
-
 use daedamnesis::{
     ExperienceId, ExperienceStateToken, LifecycleState, RevisionContext, RevisionId, Workspace,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::CliError;
+use super::{CliError, RequestInput};
 
 pub(super) enum Operation {
     Transition(TransitionInput),
@@ -51,11 +49,6 @@ pub(super) struct RecoveryInput {
     revision: RevisionContext,
 }
 
-fn input<T: DeserializeOwned>(command: &str) -> Result<T, CliError> {
-    serde_json::from_reader(io::stdin().lock())
-        .map_err(|error| CliError::invalid(format!("{command} requires JSON on stdin: {error}")))
-}
-
 fn unavailable(kind: &str) -> CliError {
     CliError {
         code: "not_found",
@@ -67,13 +60,14 @@ fn unavailable(kind: &str) -> CliError {
 }
 
 impl Operation {
-    pub(super) fn parse(command: &str) -> Result<Self, CliError> {
+    /// Parses lifecycle or history JSON from the selected source.
+    pub(super) fn parse(command: &str, input: &mut RequestInput) -> Result<Self, CliError> {
         match command {
-            "lifecycle" => input(command).map(Self::Transition),
-            "history" => input(command).map(Self::History),
-            "revision" => input(command).map(Self::Revision),
-            "snapshot" => input(command).map(Self::Snapshot),
-            "recover-snapshot" => input(command).map(Self::Recover),
+            "lifecycle" => input.read(command).map(Self::Transition),
+            "history" => input.read(command).map(Self::History),
+            "revision" => input.read(command).map(Self::Revision),
+            "snapshot" => input.read(command).map(Self::Snapshot),
+            "recover-snapshot" => input.read(command).map(Self::Recover),
             _ => unreachable!(),
         }
     }

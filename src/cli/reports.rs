@@ -1,5 +1,5 @@
 //! Thin JSON adapter for confirmed pre-application registration and report reads.
-use super::CliError;
+use super::{CliError, RequestInput};
 use daedamnesis::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,15 +45,12 @@ pub(super) struct CorrectionInput {
     feedback: Option<FailureFeedbackDraft>,
 }
 
-fn input<T: for<'de> Deserialize<'de>>() -> Result<T, CliError> {
-    serde_json::from_reader(io::stdin().lock())
-        .map_err(|e| CliError::invalid(format!("report requires JSON on stdin: {e}")))
-}
 impl Command {
-    pub(super) fn parse(args: &[OsString]) -> Result<Self, CliError> {
+    /// Parses report arguments and reads any required JSON from the selected source.
+    pub(super) fn parse(args: &[OsString], input: &mut RequestInput) -> Result<Self, CliError> {
         match args.first().and_then(|a| a.to_str()) {
             Some("start") if args.len() == 1 => {
-                let mut value: Value = input()?;
+                let mut value: Value = input.read("report start")?;
                 let request = value
                     .as_object_mut()
                     .and_then(|o| o.remove("request_id"))
@@ -64,10 +61,14 @@ impl Command {
                     serde_json::from_value(value).map_err(|e| CliError::invalid(e.to_string()))?,
                 ))
             }
-            Some("list") if args.len() == 1 => Ok(Self::List(input()?)),
-            Some("complete") if args.len() == 1 => Ok(Self::Complete(input()?)),
-            Some("correct") if args.len() == 1 => Ok(Self::Correct(input()?)),
-            Some("interpret") if args.len() == 1 => Ok(Self::Interpret(input()?)),
+            Some("list") if args.len() == 1 => Ok(Self::List(input.read("report list")?)),
+            Some("complete") if args.len() == 1 => {
+                Ok(Self::Complete(input.read("report complete")?))
+            }
+            Some("correct") if args.len() == 1 => Ok(Self::Correct(input.read("report correct")?)),
+            Some("interpret") if args.len() == 1 => {
+                Ok(Self::Interpret(input.read("report interpret")?))
+            }
             Some("metrics") if args.len() == 2 => Ok(Self::Metrics(
                 args[1]
                     .to_str()

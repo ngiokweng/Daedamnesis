@@ -21,7 +21,7 @@ use daedamnesis::{
     DEFAULT_RETRIEVAL_RESULTS, ExperienceDraft, ExperienceId, ExperienceStateToken,
     KeywordRetrievalQuery, Platform, RetrievalQuery, Review, ReviewSource, Toolchain, Workspace,
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 mod bundles;
@@ -30,6 +30,39 @@ mod lifecycle;
 struct Request {
     path: PathBuf,
     operation: Operation,
+}
+
+/// Selects the JSON source and tracks whether the command accepts structured input.
+struct RequestInput {
+    file: Option<PathBuf>,
+    consumed: bool,
+}
+
+impl RequestInput {
+    fn read<T: DeserializeOwned>(&mut self, command: &str) -> Result<T, CliError> {
+        self.consumed = true;
+        match &self.file {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|error| {
+                    CliError::invalid(format!(
+                        "could not read --request-file {} as UTF-8: {error}",
+                        path.display()
+                    ))
+                })?;
+                // Windows UTF-8 writers may prepend a BOM; the JSON payload is unchanged.
+                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                serde_json::from_str(text).map_err(|error| {
+                    CliError::invalid(format!(
+                        "{command} requires JSON from --request-file {}: {error}",
+                        path.display()
+                    ))
+                })
+            }
+            None => serde_json::from_reader(io::stdin().lock()).map_err(|error| {
+                CliError::invalid(format!("{command} requires JSON on stdin: {error}"))
+            }),
+        }
+    }
 }
 
 enum Operation {
@@ -132,6 +165,10 @@ impl CliError {
 impl Request {
     fn parse(arguments: Vec<OsString>) -> Result<Self, CliError> {
         let mut path = None;
+        let mut input = RequestInput {
+            file: None,
+            consumed: false,
+        };
         let mut positional = Vec::new();
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
@@ -145,6 +182,20 @@ impl Request {
                         .filter(|value| !value.is_empty())
                         .ok_or_else(|| CliError::invalid("--workspace requires a nonempty path"))?,
                 );
+            } else if argument == "--request-file" {
+                if input.file.is_some() {
+                    return Err(CliError::invalid(
+                        "--request-file may be supplied only once",
+                    ));
+                }
+                input.file = Some(PathBuf::from(
+                    arguments
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            CliError::invalid("--request-file requires a nonempty path")
+                        })?,
+                ));
             } else {
                 positional.push(argument);
             }
@@ -195,6 +246,7 @@ impl Request {
                 positional[1]
                     .to_str()
                     .ok_or_else(|| CliError::invalid("invalid bundle command"))?,
+                &mut input,
             )?),
             (
                 Some(
@@ -202,47 +254,33 @@ impl Request {
                     | "recover-snapshot"),
                 ),
                 1,
-            ) => Operation::Lifecycle(lifecycle::Operation::parse(command)?),
-            (Some("report"), _) => Operation::Report(reports::Command::parse(&positional[1..])?),
+            ) => Operation::Lifecycle(lifecycle::Operation::parse(command, &mut input)?),
+            (Some("report"), _) => {
+                Operation::Report(reports::Command::parse(&positional[1..], &mut input)?)
+            }
             (Some("init"), 1) => Operation::Initialize,
-            (Some("full-read"), 1) => Operation::FullRead(historical::Input::parse()?),
-            (Some("set-bundle-pins"), 1) => Operation::SetBundlePins(pins::Input::parse()?),
+            (Some("full-read"), 1) => Operation::FullRead(input.read("full-read")?),
+            (Some("set-bundle-pins"), 1) => {
+                Operation::SetBundlePins(input.read("set-bundle-pins")?)
+            }
             (Some("delete-experience"), 1) => {
-                Operation::DeleteExperience(deletion::Input::parse()?)
+                Operation::DeleteExperience(input.read("delete-experience")?)
             }
             (Some("open"), 1) => Operation::Open,
             (Some("declare-conflict"), 1) => {
-                Operation::DeclareConflict(conflict::Declaration::parse()?)
+                Operation::DeclareConflict(input.read("declare-conflict")?)
             }
             (Some("export"), 1) => Operation::Export,
-            (Some("import"), 1) => Operation::Import(
-                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                    CliError::invalid(format!(
-                        "import requires JSON {{request_id, archive}} on stdin: {error}"
-                    ))
-                })?,
-            ),
-            (Some("feedback"), _) => Operation::Feedback(feedback::parse(&positional[1..])?),
-            (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
-                Operation::Applicability(applicability::parse(command)?)
+            (Some("import"), 1) => Operation::Import(input.read("import")?),
+            (Some("feedback"), _) => {
+                Operation::Feedback(feedback::parse(&positional[1..], &mut input)?)
             }
-            (Some("update-content"), 1) => Operation::UpdateContent(
-                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                    CliError::invalid(format!("update-content requires JSON on stdin: {error}"))
-                })?,
-            ),
-            (Some("admit"), 1) => Operation::Admit(
-                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                    CliError::invalid(format!(
-                        "admit requires a JSON submission on stdin: {error}"
-                    ))
-                })?,
-            ),
-            (Some("retrieve"), 1) => Operation::Retrieve(
-                serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                    CliError::invalid(format!("retrieve requires a JSON query on stdin: {error}"))
-                })?,
-            ),
+            (Some(command @ ("narrow-applicability" | "split-experience")), 1) => {
+                Operation::Applicability(applicability::parse(command, &mut input)?)
+            }
+            (Some("update-content"), 1) => Operation::UpdateContent(input.read("update-content")?),
+            (Some("admit"), 1) => Operation::Admit(input.read("admit")?),
+            (Some("retrieve"), 1) => Operation::Retrieve(input.read("retrieve")?),
             (Some("read"), 2) => {
                 let id = positional[1]
                     .to_str()
@@ -256,6 +294,11 @@ impl Request {
                 ));
             }
         };
+        if input.file.is_some() && !input.consumed {
+            return Err(CliError::invalid(
+                "--request-file is only supported for commands that accept JSON input",
+            ));
+        }
         if matches!(
             operation,
             Operation::Help
@@ -425,7 +468,7 @@ impl Request {
 
 fn help() -> Value {
     let mut help = json!({
-        "usage": "ddm [--workspace PATH] COMMAND",
+        "usage": "ddm [--workspace PATH] [--request-file PATH] COMMAND",
         "commands": [
             {"usage": "gui [--no-open] [--port PORT]", "description": "Start the local browser GUI. Choose a registered workspace in each window independently; CLI saved selection is unchanged. Port defaults to an available loopback port. --no-open prints the URL without opening a browser."},
             {"usage": "init", "description": "Initialize or reopen a Workspace, preserving existing records.", "result": {"status": "ready"}},
@@ -442,7 +485,14 @@ fn help() -> Value {
         "bundles": bundles::help(),
         "historical_reads": historical::help(),
         "lifecycle_history": lifecycle::help(),
-        "input": "Structured commands describe their JSON stdin input below; other commands take arguments as shown. Read one JSON object through EOF. Commands never prompt. Admission requires title, content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "input": "Structured commands describe their JSON input below; other commands take arguments as shown. Read one JSON object through EOF from stdin by default, or directly from --request-file PATH. Commands never prompt. Admission requires title, content, applicability, tags and review. Review is human or {trusted_automation: {pipeline: nonempty name}} after actual external review; unreviewed is rejected.",
+        "request_file": {
+            "usage": "--request-file PATH may appear before or after the command, once, for any command that accepts JSON input. Paths are relative to the current directory unless absolute. Other commands reject this option.",
+            "encoding": "Strict UTF-8 with an optional leading UTF-8 BOM. Invalid bytes are rejected, never replaced or decoded using a locale encoding.",
+            "source": "Reads the file directly without reading stdin, avoiding shell pipeline transcoding. Existing stdin input remains available when this option is omitted.",
+            "errors": "Missing, unreadable, invalid UTF-8 or malformed JSON request files fail with invalid_input (exit 2) before opening a workspace or executing the operation.",
+            "example": "ddm --request-file request.json set-bundle-pins"
+        },
         "content_updates": "update-content requires request_id, experience_id, expected_state and nonblank content. Copy expected_state from a current read's state_token. Explicit change is required: textual_correction for wording-only edits without new history, or {meaningful_revision: {reason, summary, triggering_feedback}}. Meaningful revisions require reason and summary of 1..1024 bytes and optional triggering_feedback (null or a confirmed/reclassified Feedback UUID belonging to this Experience). Actual meaningful body or free-text condition changes start a fresh statistics_group; structured Applicability facets and changed Bundle pin sets always start a fresh group. Title, tags, textual corrections, lifecycle and no-op pin changes preserve it. Recovery starts a fresh group only when body, conditions, facets or pins differ. Exact content identity remains independent. History retains 8 revisions and 2 stable snapshots. Stale requests fail with stale_state; reread and reconsider with a new request_id. Tokens detect wording changes and edits that restore prior text. Identical retries return the original result and token with replayed=true even after later edits. Changing any input, including expected_state, with the same request_id fails with request_conflict. A historical or replayed token need not describe current state.",
         "retrieval": {"default_max_results": DEFAULT_RETRIEVAL_RESULTS, "maximum_max_results": 100, "excerpt_characters": 240, "conflicts_per_result": 5, "normalization": "Unicode lowercase; split on non-alphanumeric characters (including hyphens/underscores). Distinct query terms match substrings of tag/content tokens; any matching term suffices. Empty keywords use structured filters only.", "aliases": {"library": ["dll", "lib", "libs", "libraries", "so"], "windows": ["win32", "win64"], "mac": ["osx", "macos"]}, "ranking": "Active before Deprecated; matched keyword count, tag evidence, explicit facets, Bundle compatibility, current-group latest effective Agent Report successes, fewer failures, stable identity. Retired, known conflicts in facets or pinned Bundles, unmet conditions and missing exact required tags are excluded. Pending, Cancelled and Inconclusive are neutral. Feedback never adds ranking evidence. Ranking factors expose report_evidence {statistics_group, success, failure}, independently of Feedback diagnostic tallies. No percentage is a usefulness claim.", "bounds": "Omitted max_results defaults to 5; explicit zero returns no results and preserves evidence. More than 100 is invalid. Keywords are separate from exact required tags and confirmed context."},
         "output": {"success": {"ok": true, "workspace": "absolute resolved workspace path; null for help, skill installation and workspace management", "result": {}}, "failure": {"ok": false, "workspace": "absolute selected path, or null when selection failed or no workspace is used", "error": {"code": "machine-readable error code", "message": "actionable description"}}},
@@ -474,10 +524,10 @@ fn help() -> Value {
 }
 
 fn human_help() -> &'static str {
-    r"Usage: ddm [--workspace PATH] COMMAND
+    r"Usage: ddm [--workspace PATH] [--request-file PATH] COMMAND
 
 Daedamnesis local reverse-engineering knowledge workspace.
-Commands accept one JSON object on stdin unless noted; responses are JSON.
+Commands accept one JSON object from stdin or --request-file unless noted; responses are JSON.
 
 Workspace:
   init                         Create or reopen a workspace
@@ -534,20 +584,24 @@ Agent skills (no workspace or stdin required):
 
 Options:
   --workspace PATH             Override environment and saved workspace selection
+  --request-file PATH          Read JSON directly from a strict UTF-8 file (BOM optional)
   help --json                  Print the complete machine-readable command schema
   gui [--no-open] [--port N]   Open the local browser GUI
   help, --help, -h             Show this help
 
 Workspace selection: --workspace > DAEDAMNESIS_WORKSPACE > saved selection > default.
 Workspace management takes arguments only, needs no stdin, and rejects --workspace.
+--request-file accepts relative or absolute paths, once, for JSON input commands only.
+It replaces stdin and avoids PowerShell pipeline transcoding of non-ASCII text.
+Unreadable files, invalid UTF-8 and invalid JSON fail with invalid_input (exit 2).
 
 Examples:
   ddm --workspace .\knowledge init
   ddm workspace add main .\knowledge
   ddm workspace use main
   ddm skill install --project
-  Get-Content request.json | ddm admit
-  Get-Content query.json | ddm retrieve"
+  ddm admit --request-file request.json
+  ddm retrieve --request-file query.json"
 }
 
 fn default_workspace() -> Result<PathBuf, CliError> {
@@ -585,7 +639,7 @@ pub(crate) fn run() -> ExitCode {
     let mut command = arguments.iter();
     let export_requested = loop {
         match command.next() {
-            Some(argument) if argument == "--workspace" => {
+            Some(argument) if argument == "--workspace" || argument == "--request-file" => {
                 command.next();
             }
             Some(argument) => break argument == "export",

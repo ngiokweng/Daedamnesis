@@ -10,7 +10,7 @@ use daedamnesis::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::CliError;
+use super::{CliError, RequestInput};
 
 pub(super) enum Command {
     Submit(SubmissionInput),
@@ -53,18 +53,13 @@ impl SubmissionInput {
     }
 }
 
-pub(super) fn parse(arguments: &[OsString]) -> Result<Command, CliError> {
+/// Parses Feedback arguments and reads any required JSON from the selected source.
+pub(super) fn parse(arguments: &[OsString], input: &mut RequestInput) -> Result<Command, CliError> {
     match (
         arguments.first().and_then(|value| value.to_str()),
         arguments.len(),
     ) {
-        (Some("submit"), 1) => Ok(Command::Submit(
-            serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                CliError::invalid(format!(
-                    "feedback submit requires a JSON report on stdin: {error}"
-                ))
-            })?,
-        )),
+        (Some("submit"), 1) => Ok(Command::Submit(input.read("feedback submit")?)),
         (Some(command @ ("read" | "diagnostics" | "triage")), 2) => {
             let id = arguments[1]
                 .to_str()
@@ -75,14 +70,7 @@ pub(super) fn parse(arguments: &[OsString]) -> Result<Command, CliError> {
             Ok(match command {
                 "read" => Command::Read(id),
                 "diagnostics" => Command::Diagnostics(id),
-                _ => Command::Triage(
-                    id,
-                    serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-                        CliError::invalid(format!(
-                            "feedback triage requires a JSON diagnosis on stdin: {error}"
-                        ))
-                    })?,
-                ),
+                _ => Command::Triage(id, input.read("feedback triage")?),
             })
         }
         _ => Err(CliError::invalid(

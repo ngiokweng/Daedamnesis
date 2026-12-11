@@ -1,7 +1,5 @@
 //! Exact Bundle pin command adaptation; Workspace owns validation, history and retry safety.
 
-use std::io;
-
 use daedamnesis::{
     BundleReference, ExperienceId, ExperienceStateToken, RevisionContext, Workspace,
 };
@@ -21,12 +19,6 @@ pub(super) struct Input {
 }
 
 impl Input {
-    pub(super) fn parse() -> Result<Self, CliError> {
-        serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-            CliError::invalid(format!("set-bundle-pins requires JSON on stdin: {error}"))
-        })
-    }
-
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         let outcome = workspace
             .set_bundle_references_identified(

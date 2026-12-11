@@ -1,7 +1,5 @@
 //! JSON adaptation for explicit disagreement between independently retained Experiences.
 
-use std::io;
-
 use daedamnesis::{ExperienceId, ExperienceStateToken, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,12 +18,6 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn parse() -> Result<Self, CliError> {
-        serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-            CliError::invalid(format!("declare-conflict requires JSON on stdin: {error}"))
-        })
-    }
-
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         let outcome = workspace
             .declare_conflict_identified(

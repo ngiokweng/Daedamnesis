@@ -1,7 +1,5 @@
 //! Applicability command adaptation over the Workspace application service.
 
-use std::io;
-
 use daedamnesis::{
     Applicability, ExperienceDraft, ExperienceId, ExperienceStateToken, Review, ReviewedSplit,
     RevisionContext, Workspace,
@@ -9,7 +7,7 @@ use daedamnesis::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::CliError;
+use super::{CliError, RequestInput};
 
 pub(super) enum Command {
     Narrow(NarrowInput),
@@ -41,18 +39,11 @@ pub(super) struct NarrowInput {
     context: RevisionContext,
 }
 
-pub(super) fn parse(command: &str) -> Result<Command, CliError> {
+/// Parses an Applicability request from the selected JSON source.
+pub(super) fn parse(command: &str, input: &mut RequestInput) -> Result<Command, CliError> {
     match command {
-        "narrow-applicability" => serde_json::from_reader(io::stdin().lock())
-            .map(Command::Narrow)
-            .map_err(|error| {
-                CliError::invalid(format!("{command} requires JSON on stdin: {error}"))
-            }),
-        "split-experience" => serde_json::from_reader(io::stdin().lock())
-            .map(Command::Split)
-            .map_err(|error| {
-                CliError::invalid(format!("{command} requires JSON on stdin: {error}"))
-            }),
+        "narrow-applicability" => input.read(command).map(Command::Narrow),
+        "split-experience" => input.read(command).map(Command::Split),
         _ => unreachable!(),
     }
 }

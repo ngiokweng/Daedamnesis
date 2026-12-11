@@ -3,7 +3,6 @@ use super::CliError;
 use daedamnesis::{ExperienceId, ExperienceStateToken, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::io;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,11 +13,6 @@ pub(super) struct Input {
 }
 
 impl Input {
-    pub(super) fn parse() -> Result<Self, CliError> {
-        serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-            CliError::invalid(format!("delete-experience requires JSON on stdin: {error}"))
-        })
-    }
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         let result = workspace
             .delete_experience_identified(

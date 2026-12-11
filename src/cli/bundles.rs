@@ -8,7 +8,7 @@ use daedamnesis::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::CliError;
+use super::{CliError, RequestInput};
 
 pub(super) enum Operation {
     Create(CreateInput),
@@ -61,14 +61,6 @@ pub(super) struct DeleteInput {
     reference: ReferenceInput,
 }
 
-fn input<T: serde::de::DeserializeOwned>(operation: &str) -> Result<T, CliError> {
-    serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-        CliError::invalid(format!(
-            "bundle {operation} requires JSON on stdin: {error}"
-        ))
-    })
-}
-
 fn failure(error: io::Error) -> CliError {
     let (code, exit) = match error.kind() {
         io::ErrorKind::InvalidInput => ("invalid_input", 2),
@@ -98,12 +90,14 @@ fn fresh<T>(value: T) -> IdentifiedOutcome<T> {
 }
 
 impl Operation {
-    pub(super) fn parse(command: &str) -> Result<Self, CliError> {
+    /// Parses a Bundle operation using the selected JSON source.
+    pub(super) fn parse(command: &str, input: &mut RequestInput) -> Result<Self, CliError> {
+        let description = format!("bundle {command}");
         match command {
-            "create" => input(command).map(Self::Create),
-            "publish" => input(command).map(Self::Publish),
-            "read" => input(command).map(Self::Read),
-            "delete" => input(command).map(Self::Delete),
+            "create" => input.read(&description).map(Self::Create),
+            "publish" => input.read(&description).map(Self::Publish),
+            "read" => input.read(&description).map(Self::Read),
+            "delete" => input.read(&description).map(Self::Delete),
             _ => Err(CliError::invalid(
                 "expected bundle create, publish, read, or delete; use --help",
             )),

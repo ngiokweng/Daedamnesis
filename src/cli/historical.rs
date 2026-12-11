@@ -1,7 +1,5 @@
 //! JSON adaptation for immutable original retrieval-result reads.
 
-use std::io;
-
 use daedamnesis::{ExperienceId, RetrievalTraceId, RetrievedExperienceRead, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,12 +14,6 @@ pub(super) struct Input {
 }
 
 impl Input {
-    pub(super) fn parse() -> Result<Self, CliError> {
-        serde_json::from_reader(io::stdin().lock()).map_err(|error| {
-            CliError::invalid(format!("full-read requires JSON on stdin: {error}"))
-        })
-    }
-
     pub(super) fn execute(&self, workspace: &Workspace) -> Result<Value, CliError> {
         match workspace
             .read_retrieved(self.trace_id, self.experience_id)

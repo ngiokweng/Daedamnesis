@@ -167,15 +167,27 @@ fn help_is_human_readable_and_machine_schema_is_explicit() {
         assert!(text.starts_with("Usage: ddm"), "{text}");
         assert!(!text.starts_with('{'), "{text}");
         assert!(!text.contains(path.to_str().unwrap()), "{text}");
+        assert!(
+            text.contains("ddm admit --request-file request.json"),
+            "{text}"
+        );
+        assert!(text.contains("strict UTF-8"), "{text}");
+        assert!(!text.contains("Get-Content"), "{text}");
     }
 
     let output = run(&path, &["help", "--json"]);
     let response = response(&output);
     assert_eq!(
         response["result"]["usage"],
-        "ddm [--workspace PATH] COMMAND"
+        "ddm [--workspace PATH] [--request-file PATH] COMMAND"
     );
     assert!(response["result"]["commands"].is_array());
+    assert!(
+        response["result"]["request_file"]["encoding"]
+            .as_str()
+            .unwrap()
+            .contains("Strict UTF-8")
+    );
     assert!(Workspace::open(&path).is_err());
 }
 
