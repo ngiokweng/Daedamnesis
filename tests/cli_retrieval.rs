@@ -34,7 +34,7 @@ fn invoke(path: &Path, command: &str, input: Value) -> Value {
 }
 
 fn admit(path: &Path, content: &str, tags: &[&str]) -> String {
-    invoke(path, "admit", json!({"content":content, "tags":tags, "applicability":{"facets":{},"conditions":[]}, "review":"human"}))["experience"]["id"].as_str().unwrap().into()
+    invoke(path, "admit", json!({"title": "Import inspection", "content":content, "tags":tags, "applicability":{"facets":{},"conditions":[]}, "review":"human"}))["experience"]["id"].as_str().unwrap().into()
 }
 
 #[test]
@@ -125,8 +125,8 @@ fn enforces_structured_suitability_and_lifecycle_before_lexical_ranking_with_con
     let retired = admit(local.path(), "Inspect imports symbols library", &["exact"]);
     let wrong_tag = admit(local.path(), "Inspect imports", &["other"]);
     let incompatible = admit(local.path(), "Inspect imports", &["exact"]);
-    let conditional = invoke(local.path(), "admit", json!({"content":"Inspect imports", "tags":["exact"], "applicability":{"facets":{},"conditions":["symbols present"]},"review":"human"}))["experience"]["id"].as_str().unwrap().to_string();
-    let wrong_platform = invoke(local.path(), "admit", json!({"content":"Inspect imports", "tags":["exact"], "applicability":{"facets":{"platform":"windows"},"conditions":[]},"review":"human"}))["experience"]["id"].as_str().unwrap().to_string();
+    let conditional = invoke(local.path(), "admit", json!({"title": "Import inspection", "content":"Inspect imports", "tags":["exact"], "applicability":{"facets":{},"conditions":["symbols present"]},"review":"human"}))["experience"]["id"].as_str().unwrap().to_string();
+    let wrong_platform = invoke(local.path(), "admit", json!({"title": "Import inspection", "content":"Inspect imports", "tags":["exact"], "applicability":{"facets":{"platform":"windows"},"conditions":[]},"review":"human"}))["experience"]["id"].as_str().unwrap().to_string();
     workspace
         .transition_lifecycle(id(&deprecated), LifecycleState::Deprecated, revision())
         .unwrap();
@@ -319,7 +319,7 @@ fn content_edits_recovery_and_import_refresh_search_while_preserving_original_tr
         .update_content(
             id(&admitted),
             "Updated encryption guidance".into(),
-            Some(revision()),
+            daedamnesis::ContentChange::MeaningfulRevision(revision()),
         )
         .unwrap();
     assert_eq!(

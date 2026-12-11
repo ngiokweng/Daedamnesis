@@ -45,7 +45,7 @@ impl Input {
 pub(super) fn extend_help(help: &mut Value) {
     help["commands"].as_array_mut().unwrap().push(json!({
         "usage": "set-bundle-pins",
-        "description": "Explicitly replace all exact Bundle pins from JSON on stdin with current-state checks and a meaningful revision.",
+        "description": "Explicitly replace all exact Bundle pins from JSON on stdin with current-state checks and a meaningful revision. A changed canonical pin set starts a fresh statistics group; reordering or repeating pins preserves it.",
         "input": {"request_id": "exact nonblank workspace-scoped request string", "experience_id": "Experience UUID", "expected_state": "state_token copied from current read", "references": [{"id": "Bundle UUID", "version": "exact published version"}], "context": {"reason": "why pins change", "summary": "what changed", "triggering_feedback": null}},
         "result": {"experience": "original resulting Experience with bounded history", "state_token": "original resulting token", "replayed": "whether this is a committed retry"}
     }));

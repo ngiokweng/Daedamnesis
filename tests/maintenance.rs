@@ -2,6 +2,7 @@ use daedamnesis::*;
 
 fn draft(content: &str) -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: content.into(),
         applicability: Applicability::default(),
         tags: vec![],
@@ -107,12 +108,20 @@ fn content_edits_keep_bounded_meaningful_history_and_recover_only_retained_snaps
         .admit(draft("Original method"), Review::Human)
         .unwrap();
     let wording = workspace
-        .update_content(original.id, "Original method.".into(), None)
+        .update_content(
+            original.id,
+            "Original method.".into(),
+            daedamnesis::ContentChange::TextualCorrection,
+        )
         .unwrap();
     assert!(wording.revisions.is_empty());
     assert!(wording.stable_snapshots.is_empty());
     let mut updated = workspace
-        .update_content(original.id, "Corrected method".into(), Some(context(None)))
+        .update_content(
+            original.id,
+            "Corrected method".into(),
+            daedamnesis::ContentChange::MeaningfulRevision(context(None)),
+        )
         .unwrap();
     let expired = updated.revisions[0].id;
     for version in 0..MAX_REVISION_RECORDS + 2 {
@@ -120,7 +129,7 @@ fn content_edits_keep_bounded_meaningful_history_and_recover_only_retained_snaps
             .update_content(
                 original.id,
                 format!("Method {version}"),
-                Some(context(None)),
+                daedamnesis::ContentChange::MeaningfulRevision(context(None)),
             )
             .unwrap();
     }
@@ -312,7 +321,7 @@ fn splitting_requires_explicit_distinct_reviewed_knowledge_and_attributes_feedba
             .update_content(
                 distinct.id,
                 "Changed instructions".into(),
-                Some(context(Some(feedback)))
+                daedamnesis::ContentChange::MeaningfulRevision(context(Some(feedback)))
             )
             .is_err()
     );
@@ -390,7 +399,7 @@ fn pin_changes_record_version_context_and_protect_snapshots_and_revision_history
             .update_content(
                 original.id,
                 format!("Revised method {index}"),
-                Some(context(None)),
+                daedamnesis::ContentChange::MeaningfulRevision(context(None)),
             )
             .unwrap();
     }
@@ -409,7 +418,7 @@ fn pin_changes_record_version_context_and_protect_snapshots_and_revision_history
             .update_content(
                 original.id,
                 format!("New method {index}"),
-                Some(context(None)),
+                daedamnesis::ContentChange::MeaningfulRevision(context(None)),
             )
             .unwrap();
     }
@@ -467,7 +476,7 @@ fn feedback_and_trace_pins_outlive_bounded_experience_history() {
                 .update_content(
                     original.id,
                     format!("New method {index}"),
-                    Some(context(None)),
+                    daedamnesis::ContentChange::MeaningfulRevision(context(None)),
                 )
                 .unwrap();
         }
@@ -604,13 +613,21 @@ fn revision_explanations_are_concise_and_invalid_changes_leave_no_history() {
     ] {
         assert!(
             workspace
-                .update_content(original.id, "Correction".into(), Some(invalid))
+                .update_content(
+                    original.id,
+                    "Correction".into(),
+                    daedamnesis::ContentChange::MeaningfulRevision(invalid)
+                )
                 .is_err()
         );
     }
     assert!(
         workspace
-            .update_content(original.id, " ".into(), None)
+            .update_content(
+                original.id,
+                " ".into(),
+                daedamnesis::ContentChange::TextualCorrection
+            )
             .is_err()
     );
     assert!(

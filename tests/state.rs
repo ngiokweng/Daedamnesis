@@ -2,6 +2,7 @@ use daedamnesis::*;
 
 fn draft() -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: "Inspect imports.".into(),
         applicability: Applicability::default(),
         tags: vec![],
@@ -22,13 +23,18 @@ fn rejects_prior_state(workspace: &Workspace, previous: CurrentExperience) -> Cu
         .unwrap()
         .unwrap();
     assert_ne!(previous.state_token, current.state_token);
+    assert_eq!(
+        previous.experience.created_at,
+        current.experience.created_at
+    );
+    assert!(current.experience.updated_at > previous.experience.updated_at);
     let rejected = workspace
         .update_content_identified(
             &format!("after-{}", uuid::Uuid::new_v4()),
             previous.experience.id,
             previous.state_token,
             "A stale proposed method".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap_err();
     assert_eq!(rejected.kind(), std::io::ErrorKind::WouldBlock);
@@ -46,11 +52,19 @@ fn every_existing_experience_maintenance_path_invalidates_prior_current_reads() 
     let admitted = workspace.admit(draft(), Review::Human).unwrap();
     let mut previous = workspace.read_current(admitted.id).unwrap().unwrap();
     workspace
-        .update_content(admitted.id, "Inspect the imports.".into(), None)
+        .update_content(
+            admitted.id,
+            "Inspect the imports.".into(),
+            daedamnesis::ContentChange::TextualCorrection,
+        )
         .unwrap();
     previous = rejects_prior_state(&workspace, previous);
     workspace
-        .update_content(admitted.id, "Inspect imports.".into(), None)
+        .update_content(
+            admitted.id,
+            "Inspect imports.".into(),
+            daedamnesis::ContentChange::TextualCorrection,
+        )
         .unwrap();
     previous = rejects_prior_state(&workspace, previous);
     workspace
@@ -149,10 +163,15 @@ fn tokens_are_local_to_each_import_destination_and_identical_imports_preserve_lo
             experience.id,
             imported.state_token.clone(),
             "Inspect exports.".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     let exported = destination_workspace.export().unwrap();
+    assert_eq!(
+        result.value.experience.created_at,
+        imported.experience.created_at
+    );
+    assert!(result.value.experience.updated_at > imported.experience.updated_at);
     destination_workspace.import(&exported).unwrap();
     let replay = destination_workspace
         .update_content_identified(
@@ -160,7 +179,7 @@ fn tokens_are_local_to_each_import_destination_and_identical_imports_preserve_lo
             experience.id,
             imported.state_token,
             "Inspect exports.".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     assert!(replay.replayed);
@@ -186,7 +205,7 @@ fn identical_content_is_a_replayable_noop_without_invalidating_other_current_rea
             admitted.id,
             original.state_token.clone(),
             admitted.content.clone(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     assert_eq!(no_op.value, original);
@@ -196,7 +215,7 @@ fn identical_content_is_a_replayable_noop_without_invalidating_other_current_rea
             admitted.id,
             original.state_token.clone(),
             "Inspect exports.".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     let replay = workspace
@@ -205,7 +224,7 @@ fn identical_content_is_a_replayable_noop_without_invalidating_other_current_rea
             admitted.id,
             original.state_token,
             admitted.content,
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap();
     assert!(replay.replayed);

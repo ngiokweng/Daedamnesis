@@ -5,6 +5,7 @@ use daedamnesis::*;
 
 fn draft(content: &str) -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: content.into(),
         applicability: Applicability::default(),
         tags: vec!["elf".into()],
@@ -371,7 +372,7 @@ fn full_graph_validation_rejects_dangling_history_evidence_and_split_references(
         .update_content(
             experience.id,
             "Read both dynamic and static tables".into(),
-            Some(context(Some(report.id))),
+            daedamnesis::ContentChange::MeaningfulRevision(context(Some(report.id))),
         )
         .unwrap();
     let split = source
@@ -597,16 +598,29 @@ fn conflicts_have_a_fixed_context_bound_and_invalid_declarations_cannot_mutate_k
         })
         .collect::<Vec<_>>();
     // Prefer the central record so the assertion does not depend on random identity ordering.
+    let selection = workspace
+        .read_application_selection(central.id)
+        .unwrap()
+        .unwrap();
+    let application = workspace
+        .start_report(
+            "central-application",
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id: central.id,
+                    content_id: selection.content_id,
+                    statistics_group: selection.statistics_group,
+                },
+                agent: "conflict-test".into(),
+                task: "dispatch-analysis".into(),
+                session: "one".into(),
+                reason: "Apply the original dispatch interpretation".into(),
+            },
+        )
+        .unwrap()
+        .value;
     workspace
-        .submit_feedback(FeedbackDraft {
-            experience_id: central.id,
-            analysis_context: "Dispatch analysis".into(),
-            outcome: FeedbackOutcome::Helpful,
-            initial_category: FeedbackCategory::ExperienceContentError,
-            observation: "Worked in this sample".into(),
-            trace_id: None,
-            external_result: None,
-        })
+        .complete_report("central-success", application.id, ReportOutcome::Success)
         .unwrap();
     for peer in &peers {
         workspace
@@ -731,4 +745,295 @@ fn versioned_import_rejects_unknown_or_incomplete_schema_and_invalid_domain_meta
         );
         assert_eq!(target.export().unwrap(), before);
     }
+}
+
+#[test]
+fn imports_share_equal_application_evidence_and_keep_distinct_bundle_context() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let first = Workspace::initialize(first_dir.path()).unwrap();
+    let experience = first
+        .admit(
+            draft("Inspect imports with the pinned helper"),
+            Review::Human,
+        )
+        .unwrap();
+    let helper = first.create_bundle(bundle("1")).unwrap();
+    first
+        .set_bundle_references(experience.id, vec![helper.reference.clone()])
+        .unwrap();
+    let base = first.export().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let second = Workspace::initialize(second_dir.path()).unwrap();
+    second.import(&base).unwrap();
+    let selected = first
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let start = ReportStart {
+        selection: ApplicationSelectionReference::Current {
+            experience_id: experience.id,
+            content_id: selected.content_id,
+            statistics_group: selected.statistics_group,
+        },
+        agent: "archive-agent".into(),
+        task: "imports".into(),
+        session: "one".into(),
+        reason: "Apply the pinned helper".into(),
+    };
+    let local = first.start_report("local", start.clone()).unwrap().value;
+    let incoming = second
+        .start_report("incoming", start.clone())
+        .unwrap()
+        .value;
+    assert_ne!(local.snapshot_id, incoming.snapshot_id);
+    let bytes = second.export().unwrap();
+    assert!(
+        !first
+            .import_identified("merge-second", &bytes)
+            .unwrap()
+            .replayed
+    );
+    assert!(
+        first
+            .import_identified("merge-second", &bytes)
+            .unwrap()
+            .replayed
+    );
+    first.import(&bytes).unwrap();
+    second.import(&first.export().unwrap()).unwrap();
+    assert_eq!(
+        second.read_report(incoming.id).unwrap().unwrap().report,
+        incoming
+    );
+    first.import(&second.export().unwrap()).unwrap();
+    let reopened = Workspace::open(first_dir.path()).unwrap();
+    let merged = reopened.read_report(incoming.id).unwrap().unwrap();
+    let mut expected = incoming.clone();
+    expected.snapshot_id = local.snapshot_id;
+    assert_eq!(merged.report, expected);
+    assert_eq!(
+        reopened.read_report(local.id).unwrap().unwrap().report,
+        local
+    );
+    let archive: serde_json::Value = serde_json::from_slice(&reopened.export().unwrap()).unwrap();
+    assert_eq!(
+        archive["application_snapshots"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(archive["agent_reports"].as_array().unwrap().len(), 2);
+    assert!(reopened.start_report("local", start).unwrap().replayed);
+
+    // A second exact Bundle version changes full evidence even when Experience content is unchanged.
+    let helper2 = first
+        .publish_bundle_version(helper.reference.id, bundle("2"))
+        .unwrap();
+    let retained = first
+        .retrieve(RetrievalQuery {
+            max_results: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    first
+        .set_bundle_references(experience.id, vec![helper2.reference.clone()])
+        .unwrap();
+    let selected2 = first
+        .read_application_selection(experience.id)
+        .unwrap()
+        .unwrap();
+    let changed = first
+        .start_report(
+            "different-context",
+            ReportStart {
+                selection: ApplicationSelectionReference::Current {
+                    experience_id: experience.id,
+                    content_id: selected2.content_id,
+                    statistics_group: selected2.statistics_group,
+                },
+                agent: "archive-agent".into(),
+                task: "imports".into(),
+                session: "two".into(),
+                reason: "Apply helper version two".into(),
+            },
+        )
+        .unwrap()
+        .value;
+    let restored_dir = tempfile::tempdir().unwrap();
+    let restored = Workspace::initialize(restored_dir.path()).unwrap();
+    let archive = first.export().unwrap();
+    restored.import(&archive).unwrap();
+    restored.import(&archive).unwrap();
+    let historical = restored
+        .start_report(
+            "historical-context",
+            ReportStart {
+                selection: ApplicationSelectionReference::Retrieved {
+                    trace_id: retained.trace_id,
+                    experience_id: experience.id,
+                },
+                agent: "archive-agent".into(),
+                task: "imports".into(),
+                session: "three".into(),
+                reason: "Apply retained version one".into(),
+            },
+        )
+        .unwrap()
+        .value;
+    assert_eq!(historical.snapshot_id, local.snapshot_id);
+    assert_ne!(changed.snapshot_id, local.snapshot_id);
+    assert_eq!(
+        restored
+            .read_report(changed.id)
+            .unwrap()
+            .unwrap()
+            .snapshot
+            .selection
+            .bundles[0]
+            .reference,
+        helper2.reference
+    );
+    assert_eq!(
+        restored
+            .read_report(historical.id)
+            .unwrap()
+            .unwrap()
+            .snapshot
+            .selection
+            .bundles[0]
+            .reference,
+        helper.reference
+    );
+    let exported: serde_json::Value = serde_json::from_slice(&restored.export().unwrap()).unwrap();
+    assert_eq!(
+        exported["application_snapshots"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn import_reports_require_snapshots_in_the_combined_graph_without_partial_publication() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Read retained report evidence"), Review::Human)
+        .unwrap();
+    let report = fixture::pending_report(&source, experience.id, "source-report");
+    let complete = source.export().unwrap();
+    let mut missing: serde_json::Value = serde_json::from_slice(&complete).unwrap();
+    missing["application_snapshots"] = serde_json::json!([]);
+    let missing = serde_json::to_vec(&missing).unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let before = target.export().unwrap();
+    let error = target.import_identified("restore", &missing).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("report references missing Application Snapshot")
+    );
+    assert_eq!(
+        Workspace::open(target_dir.path())
+            .unwrap()
+            .export()
+            .unwrap(),
+        before
+    );
+    assert!(
+        !target
+            .import_identified("restore", &complete)
+            .unwrap()
+            .replayed
+    );
+    assert!(
+        target
+            .import_identified("restore", &complete)
+            .unwrap()
+            .replayed
+    );
+    // Partial archives may refer to evidence already in the destination, as other graph records do.
+    target.import(&missing).unwrap();
+    assert_eq!(
+        target.read_report(report.id).unwrap().unwrap().report,
+        report
+    );
+    assert_eq!(target.export().unwrap(), complete);
+}
+
+#[test]
+fn import_rejects_colliding_raw_snapshot_ids_even_when_the_first_evidence_deduplicates() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let experience = target
+        .admit(draft("First retained method"), Review::Human)
+        .unwrap();
+    let base = target.export().unwrap();
+    let local = fixture::pending_report(&target, experience.id, "local");
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    source.import(&base).unwrap();
+    let equal = fixture::pending_report(&source, experience.id, "equal");
+    assert_ne!(equal.snapshot_id, local.snapshot_id);
+    let other = source
+        .admit(draft("Second distinct method"), Review::Human)
+        .unwrap();
+    let distinct = fixture::pending_report(&source, other.id, "distinct");
+    let mut archive: serde_json::Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    let equal_snapshot =
+        serde_json::to_value(source.read_report(equal.id).unwrap().unwrap().snapshot).unwrap();
+    let distinct_snapshot =
+        serde_json::to_value(source.read_report(distinct.id).unwrap().unwrap().snapshot).unwrap();
+    let mut collision = distinct_snapshot.clone();
+    collision["id"] = serde_json::json!(equal.snapshot_id);
+    let mut declaration = serde_json::to_value(&distinct).unwrap();
+    declaration["snapshot_id"] = serde_json::json!(equal.snapshot_id);
+    // Keep only the second report: remapping away the first snapshot must not hide its raw identity.
+    archive["agent_reports"] = serde_json::json!([declaration]);
+    archive["application_snapshots"] = serde_json::json!([equal_snapshot, collision]);
+    let before = target.export().unwrap();
+    let error = target
+        .import_identified("restore", &serde_json::to_vec(&archive).unwrap())
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("same identity has different content")
+    );
+    assert_eq!(
+        Workspace::open(target_dir.path())
+            .unwrap()
+            .export()
+            .unwrap(),
+        before
+    );
+    assert_eq!(target.read_report(local.id).unwrap().unwrap().report, local);
+
+    // Equal duplicate UUID records remain idempotent; only conflicting evidence is rejected.
+    archive["agent_reports"] = serde_json::json!([distinct]);
+    archive["application_snapshots"] =
+        serde_json::json!([equal_snapshot, distinct_snapshot, distinct_snapshot]);
+    let valid = serde_json::to_vec(&archive).unwrap();
+    assert!(
+        !target
+            .import_identified("restore", &valid)
+            .unwrap()
+            .replayed
+    );
+    assert!(
+        target
+            .import_identified("restore", &valid)
+            .unwrap()
+            .replayed
+    );
+    target.import(&valid).unwrap();
+    assert_eq!(
+        target.read_report(distinct.id).unwrap().unwrap().report,
+        distinct
+    );
+    assert_eq!(target.read_report(local.id).unwrap().unwrap().report, local);
+    let exported: serde_json::Value = serde_json::from_slice(&target.export().unwrap()).unwrap();
+    assert_eq!(
+        exported["application_snapshots"].as_array().unwrap().len(),
+        2
+    );
 }

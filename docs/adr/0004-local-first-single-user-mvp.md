@@ -4,6 +4,8 @@ The first Daedamnesis implementation is a single-user local workspace with impor
 
 The default workspace is shared across a user's analysis projects because Experiences are intended to transfer between analyses. Callers may explicitly select a separate workspace when isolation is needed, and responses identify the selected workspace so an agent can tell where it is reading or writing.
 
+The GUI selects its workspace independently within each browser window and does not update the CLI's saved default. Browsing another knowledge collection must not redirect an unrelated agent's subsequent operations.
+
 ## Considered Options
 
 - Start as a shared service: deferred because collaboration concerns would obscure the core knowledge loop before its semantics are proven.

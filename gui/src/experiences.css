@@ -1,0 +1,30 @@
+.experience-filters { display: flex; align-items: end; flex-wrap: wrap; gap: .8rem; margin-block-end: 1rem; }
+.experience-filters > div:first-child { flex: 1 1 15rem; }
+.experience-filters label { display: block; color: var(--muted); font-size: .75rem; margin-block-end: .25rem; }
+.experience-filters input, .experience-filters select { inline-size: 100%; min-block-size: 42px; padding: .5rem .65rem; color: var(--ink); background: var(--panel); border: 1px solid var(--control-line); border-radius: 5px; font: inherit; }
+.experience-filters button { min-block-size: 42px; }
+.experience-count { color: var(--muted); font-size: .8rem; }
+.experience-split { grid-template-columns: minmax(0, 1fr) minmax(290px, 38%); }
+.experience-list { min-inline-size: 0; }
+.experience-table { max-block-size: 65dvh; }
+.experience-table table { min-inline-size: 440px; border-collapse: separate; border-spacing: 0; }
+.experience-table thead { z-index: 1; }
+.experience-table tbody th { position: sticky; inset-inline-start: 0; background: var(--panel); }
+.experience-table .selected th { background: var(--selected); }
+.experience-tags { color: var(--muted); font-size: .7rem; font-weight: 400; margin-block-start: .35rem; }
+.experience-pagination { display: flex; flex-wrap: wrap; gap: .5rem; padding: 1rem; border-block-start: 1px solid var(--line); }
+.experience-pagination button { font-size: .75rem; }
+button:disabled { opacity: .5; cursor: default; }
+.experience-inspector { max-block-size: 75dvh; overflow: auto; scrollbar-gutter: stable; }
+.experience-inspector h2 { overflow-wrap: anywhere; }
+.experience-inspector h3 { margin-block: 1.5rem .6rem; font-size: .85rem; }
+.experience-metadata { margin-block-end: 1.5rem; }
+.experience-content { font: inherit; white-space: pre-wrap; padding: .85rem; }
+.experience-report-totals { min-inline-size: 15rem; font-size: .75rem; }
+.experience-report-totals > small { display: block; overflow-wrap: anywhere; margin-block-end: .4rem; }
+.experience-report-totals > span { display: block; margin-block-end: .4rem; }
+.report-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .7rem; }
+.report-metrics dd { margin-inline: 0; font-size: 1.3rem; }
+.experience-inspector li { overflow-wrap: anywhere; }
+@media (width < 1100px) { .experience-split { grid-template-columns: minmax(0, 1fr) minmax(270px, 38%); } }
+@media (width < 850px) { .experience-split { grid-template-columns: 1fr; } .experience-inspector { max-block-size: 70dvh; } }

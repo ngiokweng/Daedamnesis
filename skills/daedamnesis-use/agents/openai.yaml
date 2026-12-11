@@ -1,4 +1,4 @@
 interface:
   display_name: "Daedamnesis: Use Experiences"
   short_description: "Retrieve applicable knowledge, use it, and report outcomes"
-  default_prompt: "Use $daedamnesis-use to retrieve applicable Experiences for this analysis, apply them in context, and record observed outcomes as Feedback."
+  default_prompt: "Use $daedamnesis-use to retrieve applicable Experiences, confirm Agent Report registration before applying them, then declare success or complete failure with linked Feedback."

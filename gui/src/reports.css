@@ -1,0 +1,28 @@
+.report-filters > div { flex: 1 1 9rem; }
+.report-filters > div:first-child { flex: 1 1 9rem; }
+.report-filters input, .report-filters select, .report-filters button { min-block-size: 48px; }
+.report-filters input, .report-filters select { font-size: max(1rem, 1em); }
+.report-table { container-type: inline-size; }
+.report-table table { min-inline-size: 100%; }
+.report-table td { overflow-wrap: anywhere; }
+.report-table .item-title { text-align: start; white-space: normal; }
+.report-number { color: var(--muted); font-weight: 400; }
+.report-inspector dd, .report-inspector p { overflow-wrap: anywhere; }
+.report-live-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin-block-start: 1rem; }
+.report-live-controls span { color: var(--muted); }
+@container (width < 600px) {
+  .report-table table, .report-table tbody, .report-table tr, .report-table th, .report-table td { display: block; }
+  .report-table thead { display: none; }
+  .report-table tr { border-block-end: 1px solid var(--line); }
+  .report-table tbody th { inset-block-start: 0; z-index: 2; }
+  .report-table td { padding-block: .5rem; }
+  .report-table td:nth-child(2)::before { content: 'Agent: '; color: var(--muted); }
+  .report-table td:nth-child(3)::before { content: 'Status: '; color: var(--muted); }
+  .report-table td:nth-child(4)::before { content: 'Started: '; color: var(--muted); }
+  .report-table td:nth-child(5)::before { content: 'Ended: '; color: var(--muted); }
+}
+
+.report-corrections { padding-inline-start: 1.5rem; }
+.report-corrections li { border-block-end: 1px solid var(--line); padding-block: .5rem; }
+.report-corrections a { display: inline-block; padding-block: .35rem; }
+.report-corrections :focus-visible, .feedback-review:target { outline: 2px solid var(--accent); outline-offset: 3px; }

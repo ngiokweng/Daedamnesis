@@ -40,7 +40,7 @@ fn success(path: &Path, command: &[&str], input: &Value) -> Value {
 
 fn admit(path: &Path) -> String {
     success(path, &["admit"], &json!({
-        "content": "Inspect imports to identify the compiler.",
+        "title": "Import inspection", "content": "Inspect imports to identify the compiler.",
         "applicability": {"facets": {}, "conditions": []}, "tags": ["imports"], "review": "human"
     }))["experience"]["id"].as_str().unwrap().to_owned()
 }
@@ -68,7 +68,7 @@ fn extraction_combines_new_metadata_with_an_existing_pin_without_discarding_it()
     let reused = success(local.path(), &["bundle", "read"], &existing["reference"]);
     let draft = json!({
         "experience": {
-            "content": "## Problem or observation\nLocate imported APIs and their callers in an ELF binary.\n\n## Conclusion or method\nInspect the import table, then follow references to distinguish callers from wrappers.\n\n## Limitations\nDynamically resolved APIs require additional analysis.",
+            "title": "Import inspection", "content": "## Problem or observation\nLocate imported APIs and their callers in an ELF binary.\n\n## Conclusion or method\nInspect the import table, then follow references to distinguish callers from wrappers.\n\n## Limitations\nDynamically resolved APIs require additional analysis.",
             "applicability": {
                 "facets": {"domain": "executable", "platform": "linux", "format": "elf", "stage": "static_analysis"},
                 "conditions": []

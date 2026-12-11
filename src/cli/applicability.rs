@@ -19,6 +19,7 @@ pub(super) enum Command {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SplitInput {
+    title: String,
     request_id: String,
     source_experience_id: ExperienceId,
     expected_state: ExperienceStateToken,
@@ -67,6 +68,7 @@ impl Command {
                         input.expected_state.clone(),
                         ReviewedSplit {
                             draft: ExperienceDraft {
+                                title: input.title.clone(),
                                 content: input.content.clone(),
                                 applicability: input.applicability.clone(),
                                 tags: input.tags.clone(),
@@ -100,7 +102,7 @@ pub(super) fn extend_help(help: &mut Value) {
     help["commands"].as_array_mut().unwrap().push(json!({
         "usage": "split-experience",
         "description": "Admit explicitly distinct reviewed knowledge with diagnosed source provenance; JSON on stdin. Source content, history and Bundle pins are preserved.",
-        "input": {"request_id": "exact nonblank request string", "source_experience_id": "source Experience UUID", "expected_state": "state_token copied from source current read", "content": "independently reusable distinct knowledge", "applicability": {"facets": {}, "conditions": []}, "tags": [], "review": "human", "distinct_knowledge": "how the underlying knowledge differs, 1..1024 bytes", "context": {"reason": "why this split is needed", "summary": "what knowledge was separated", "triggering_feedback": "confirmed/reclassified Applicability or content Feedback UUID belonging to source"}},
+        "input": {"request_id": "exact nonblank request string", "source_experience_id": "source Experience UUID", "expected_state": "state_token copied from source current read", "title": "recognizable title", "content": "independently reusable distinct knowledge", "applicability": {"facets": {}, "conditions": []}, "tags": [], "review": "human", "distinct_knowledge": "how the underlying knowledge differs, 1..1024 bytes", "context": {"reason": "why this split is needed", "summary": "what knowledge was separated", "triggering_feedback": "confirmed/reclassified Applicability or content Feedback UUID belonging to source"}},
         "result": {"experience": "original admitted Experience with split_origin source provenance and its own review_source; no inherited Bundle pins", "replayed": "whether this is a committed retry"}
     }));
     help["commands"].as_array_mut().unwrap().push(json!({

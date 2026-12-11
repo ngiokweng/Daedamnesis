@@ -17,7 +17,7 @@ use crate::{
 pub struct ExperienceStateToken(String);
 
 impl ExperienceStateToken {
-    fn fresh() -> Self {
+    pub(crate) fn fresh() -> Self {
         Self(uuid::Uuid::new_v4().to_string())
     }
 }
@@ -110,7 +110,7 @@ impl Workspace {
         self.session()?.read_current(id)
     }
 
-    /// Updates text once against `expected_state`, with optional meaningful revision context.
+    /// Updates text once against `expected_state`, with explicit text-change semantics.
     /// Identical retries return the original record/token before checking current state.
     /// New stale requests fail with `WouldBlock`; reread and reconsider using a new request ID.
     pub fn update_content_identified(
@@ -119,17 +119,17 @@ impl Workspace {
         id: ExperienceId,
         expected_state: ExperienceStateToken,
         content: String,
-        revision: Option<RevisionContext>,
+        change: crate::ContentChange,
     ) -> io::Result<IdentifiedOutcome<CurrentExperience>> {
         let session = self.session()?;
         session.identified(
             request_id,
             "update-content/v1",
-            &(&id, &expected_state, &content, &revision),
+            &(&id, &expected_state, &content, &change),
             || {
                 let previous = session.require_current(id, &expected_state)?;
                 let experience =
-                    session.prepare_content_update(id, content.clone(), revision.clone())?;
+                    session.prepare_content_update(id, content.clone(), change.clone())?;
                 session.prepare_experience_change(previous, experience)
             },
         )
@@ -165,7 +165,7 @@ impl WorkspaceSession {
         }))
     }
 
-    fn state_path(id: ExperienceId) -> PathBuf {
+    pub(crate) fn state_path(id: ExperienceId) -> PathBuf {
         PathBuf::from(".experience-state").join(format!("{id}.json"))
     }
 
@@ -219,7 +219,7 @@ impl WorkspaceSession {
     pub(crate) fn prepare_experience_change(
         &self,
         previous: CurrentExperience,
-        experience: Experience,
+        mut experience: Experience,
     ) -> io::Result<PreparedMutation<CurrentExperience>> {
         if previous.experience == experience {
             return Ok(PreparedMutation {
@@ -228,6 +228,7 @@ impl WorkspaceSession {
                 dirty: vec![],
             });
         }
+        crate::maintain_experience_time(&previous.experience, &mut experience)?;
         let state_token = ExperienceStateToken::fresh();
         let id = experience.id;
         Ok(PreparedMutation {

@@ -46,6 +46,7 @@ fn admit(workspace: &Workspace) -> Experience {
     workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the import table before identifying the compiler.".into(),
                 applicability: Applicability::default(),
                 tags: vec!["imports".into()],

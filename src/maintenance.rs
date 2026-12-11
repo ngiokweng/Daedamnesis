@@ -79,6 +79,8 @@ pub struct RevisionRecord {
 /// Pre-change current content without recursively copying revision history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StableSnapshot {
+    /// Recognizable pre-change title restored during deliberate recovery.
+    pub title: String,
     /// Revision whose pre-change state this captures.
     pub revision_id: RevisionId,
     /// Previous method or conclusion.
@@ -113,8 +115,8 @@ impl WorkspaceSession {
         references: Vec<BundleReference>,
         context: RevisionContext,
     ) -> io::Result<Experience> {
-        let experience = self.prepare_bundle_references(id, references, context)?;
-        self.persist_experience(&experience, false)?;
+        let mut experience = self.prepare_bundle_references(id, references, context)?;
+        self.persist_experience(&mut experience, false)?;
         Ok(experience)
     }
 
@@ -154,9 +156,9 @@ impl WorkspaceSession {
         distinct_knowledge: String,
         context: RevisionContext,
     ) -> io::Result<Experience> {
-        let experience =
+        let mut experience =
             self.prepare_split_experience(source_id, draft, review, distinct_knowledge, context)?;
-        self.persist_experience(&experience, true)?;
+        self.persist_experience(&mut experience, true)?;
         Ok(experience)
     }
 
@@ -206,8 +208,8 @@ impl WorkspaceSession {
         target: LifecycleState,
         context: RevisionContext,
     ) -> io::Result<Experience> {
-        let experience = self.prepare_lifecycle_transition(id, target, context)?;
-        self.persist_experience(&experience, false)?;
+        let mut experience = self.prepare_lifecycle_transition(id, target, context)?;
+        self.persist_experience(&mut experience, false)?;
         Ok(experience)
     }
 
@@ -241,10 +243,10 @@ impl WorkspaceSession {
         &self,
         id: ExperienceId,
         content: String,
-        revision: Option<RevisionContext>,
+        change: crate::ContentChange,
     ) -> io::Result<Experience> {
-        let experience = self.prepare_content_update(id, content, revision)?;
-        self.persist_experience(&experience, false)?;
+        let mut experience = self.prepare_content_update(id, content, change)?;
+        self.persist_experience(&mut experience, false)?;
         Ok(experience)
     }
 
@@ -252,12 +254,16 @@ impl WorkspaceSession {
         &self,
         id: ExperienceId,
         content: String,
-        revision: Option<RevisionContext>,
+        change: crate::ContentChange,
     ) -> io::Result<Experience> {
         let mut experience = self.require_experience(id)?;
         if content.trim().is_empty() {
             return Err(invalid("Experience content must not be blank"));
         }
+        let revision = match change {
+            crate::ContentChange::TextualCorrection => None,
+            crate::ContentChange::MeaningfulRevision(context) => Some(context),
+        };
         let category = revision
             .as_ref()
             .map(|context| self.validate_revision_context(id, context))
@@ -298,8 +304,8 @@ impl WorkspaceSession {
         snapshot_id: RevisionId,
         context: RevisionContext,
     ) -> io::Result<Experience> {
-        let experience = self.prepare_snapshot_recovery(id, snapshot_id, context)?;
-        self.persist_experience(&experience, false)?;
+        let mut experience = self.prepare_snapshot_recovery(id, snapshot_id, context)?;
+        self.persist_experience(&mut experience, false)?;
         Ok(experience)
     }
 
@@ -324,6 +330,7 @@ impl WorkspaceSession {
             })?;
         self.validate_bundle_references(&snapshot.bundle_references)?;
         let previous = experience.clone();
+        experience.title = snapshot.title;
         experience.content = snapshot.content;
         experience.applicability = snapshot.applicability;
         experience.lifecycle = snapshot.lifecycle;
@@ -346,8 +353,8 @@ impl WorkspaceSession {
         applicability: Applicability,
         context: RevisionContext,
     ) -> io::Result<Experience> {
-        let experience = self.prepare_narrow_applicability(id, applicability, context)?;
-        self.persist_experience(&experience, false)?;
+        let mut experience = self.prepare_narrow_applicability(id, applicability, context)?;
+        self.persist_experience(&mut experience, false)?;
         Ok(experience)
     }
 
@@ -386,7 +393,10 @@ impl WorkspaceSession {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown Experience identity"))
     }
 
-    fn validate_bundle_references(&self, references: &[BundleReference]) -> io::Result<()> {
+    pub(crate) fn validate_bundle_references(
+        &self,
+        references: &[BundleReference],
+    ) -> io::Result<()> {
         for reference in references {
             if self.read_bundle(reference)?.is_none() {
                 return Err(io::Error::new(
@@ -398,7 +408,7 @@ impl WorkspaceSession {
         Ok(())
     }
 
-    fn validate_revision_context(
+    pub(crate) fn validate_revision_context(
         &self,
         id: ExperienceId,
         context: &RevisionContext,
@@ -426,7 +436,7 @@ impl WorkspaceSession {
         }
     }
 
-    fn record_revision(
+    pub(crate) fn record_revision(
         &self,
         experience: &mut Experience,
         previous: &Experience,
@@ -434,9 +444,29 @@ impl WorkspaceSession {
         context: RevisionContext,
         feedback_category: Option<FeedbackCategory>,
     ) {
+        let method_changed = match &kind {
+            RevisionKind::ContentUpdated
+            | RevisionKind::ApplicabilityNarrowed
+            | RevisionKind::BundleReferencesChanged => true,
+            RevisionKind::LifecycleChanged => false,
+            RevisionKind::SnapshotRecovered { .. } => {
+                let mut previous_pins = previous.bundle_references.clone();
+                let mut restored_pins = experience.bundle_references.clone();
+                canonicalize_pins(&mut previous_pins);
+                canonicalize_pins(&mut restored_pins);
+                previous.content != experience.content
+                    || previous.applicability != experience.applicability
+                    || previous_pins != restored_pins
+            }
+        };
+        if method_changed {
+            // Recovery starts fresh evidence too: it must never reuse an earlier cohort.
+            experience.statistics_group = crate::StatisticsGroupId::new_v4();
+        }
         let id = RevisionId::new_v4();
         experience.stable_snapshots.push(StableSnapshot {
             revision_id: id,
+            title: previous.title.clone(),
             content: previous.content.clone(),
             applicability: previous.applicability.clone(),
             lifecycle: previous.lifecycle,
@@ -474,7 +504,7 @@ fn validate_text(text: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn canonicalize_pins(references: &mut Vec<BundleReference>) {
+pub(crate) fn canonicalize_pins(references: &mut Vec<BundleReference>) {
     references.sort_by(|left, right| {
         left.id
             .cmp(&right.id)
@@ -570,15 +600,15 @@ impl crate::Workspace {
         self.session()?.transition_lifecycle(id, target, context)
     }
 
-    /// Updates current text in place; `Some(context)` declares a meaningful change, while
-    /// `None` declares wording-only maintenance and leaves stable snapshots untouched.
+    /// Updates current text with an explicit textual correction or reasoned meaningful revision.
+    /// Textual corrections preserve bounded history; meaningful revisions capture a pre-change state.
     pub fn update_content(
         &self,
         id: ExperienceId,
         content: String,
-        revision: Option<RevisionContext>,
+        change: crate::ContentChange,
     ) -> io::Result<Experience> {
-        self.session()?.update_content(id, content, revision)
+        self.session()?.update_content(id, content, change)
     }
 
     /// Inspects a retained pre-change state by revision identity; expired states return `None`.

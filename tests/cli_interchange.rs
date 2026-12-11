@@ -42,6 +42,7 @@ fn response(output: &Output) -> Value {
 
 fn draft(content: &str) -> ExperienceDraft {
     ExperienceDraft {
+        title: "Import inspection".into(),
         content: content.into(),
         applicability: Applicability::default(),
         tags: vec!["elf".into()],
@@ -276,7 +277,7 @@ fn import_preserves_local_tokens_and_replay_but_never_accepts_foreign_authority(
             original.id,
             imported.state_token,
             "Locally corrected relocation method".into(),
-            None,
+            daedamnesis::ContentChange::TextualCorrection,
         )
         .unwrap()
         .value;
@@ -623,4 +624,53 @@ fn reopening_finishes_a_committed_import_after_partial_publication_fails() {
         .unwrap();
     assert!(local_replay.replayed);
     assert_eq!(local_replay.value, local);
+}
+
+#[test]
+fn import_missing_report_snapshot_returns_json_error_and_leaves_destination_unchanged() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Workspace::initialize(source_dir.path()).unwrap();
+    let experience = source
+        .admit(draft("Read retained report evidence"), Review::Human)
+        .unwrap();
+    fixture::pending_report(&source, experience.id, "source-report");
+    let complete: Value = serde_json::from_slice(&source.export().unwrap()).unwrap();
+    let mut missing = complete.clone();
+    missing["application_snapshots"] = json!([]);
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Workspace::initialize(target_dir.path()).unwrap();
+    let before = target.export().unwrap();
+    let rejected = command(
+        target_dir.path(),
+        "import",
+        Some(&json!({"request_id":"restore", "archive":missing})),
+    );
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    let error = response(&rejected);
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["error"]["code"], "invalid_input");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("report references missing Application Snapshot")
+    );
+    assert_eq!(
+        error["workspace"],
+        json!(target_dir.path().canonicalize().unwrap())
+    );
+    assert_eq!(
+        Workspace::open(target_dir.path())
+            .unwrap()
+            .export()
+            .unwrap(),
+        before
+    );
+    let accepted = command(
+        target_dir.path(),
+        "import",
+        Some(&json!({"request_id":"restore", "archive":complete})),
+    );
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert_eq!(response(&accepted)["result"]["replayed"], false);
 }

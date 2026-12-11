@@ -7,6 +7,7 @@ fn admit(workspace: &Workspace) -> daedamnesis::Experience {
     workspace
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the import table.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],
@@ -234,6 +235,7 @@ fn insufficient_evidence_stays_unresolved_even_when_removing_a_result_promotes_a
         workspace
             .admit(
                 ExperienceDraft {
+                    title: "Import inspection".into(),
                     content: "Inspect the import table.".into(),
                     applicability: Applicability::default(),
                     tags: vec![tag.into()],
@@ -354,7 +356,7 @@ fn externally_executed_bundle_results_require_a_related_exact_pin_and_are_only_m
 }
 
 #[test]
-fn feedback_is_bounded_in_lookup_and_retrieval_and_supplies_contextual_ranking_inputs() {
+fn feedback_is_bounded_diagnostic_evidence_and_does_not_supply_ranking_inputs() {
     let local = tempfile::tempdir().unwrap();
     let workspace = Workspace::initialize(local.path()).unwrap();
     let experienced = admit(&workspace);
@@ -394,10 +396,16 @@ fn feedback_is_bounded_in_lookup_and_retrieval_and_supplies_contextual_ranking_i
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(response.results[0].experience, experienced);
-    assert_eq!(response.results[0].feedback, updated);
-    assert_eq!(response.results[0].factors.usage.helpful, 8);
-    assert_eq!(response.results[1].experience, unused);
+    let result = response
+        .results
+        .iter()
+        .find(|r| r.experience.id == experienced.id)
+        .unwrap();
+    assert_eq!(result.feedback, updated);
+    assert_eq!(result.factors.report_evidence.success, 0);
+    assert_eq!(result.factors.report_evidence.failure, 0);
+    let expected = experienced.id.min(unused.id);
+    assert_eq!(response.results[0].experience.id, expected);
     let trace = workspace
         .read_retrieval_trace(response.trace_id)
         .unwrap()
@@ -594,8 +602,8 @@ fn interrupted_feedback_summary_publication_blocks_stale_ranking_and_recovers_on
             .unwrap()
             .results[0]
             .factors
-            .usage
-            .unhelpful,
-        1
+            .report_evidence
+            .failure,
+        0
     );
 }

@@ -72,6 +72,7 @@ fn registers_selects_and_reads_knowledge_across_processes_and_projects() {
         .unwrap()
         .admit(
             ExperienceDraft {
+                title: "Import inspection".into(),
                 content: "Inspect the loader imports.".into(),
                 applicability: Applicability::default(),
                 tags: vec![],
@@ -183,6 +184,24 @@ fn removal_preserves_files_and_clears_only_the_removed_selection() {
     assert_eq!(user.run(&["open"])["workspace"], current["result"]["path"]);
     Workspace::open(first).unwrap();
     Workspace::open(second).unwrap();
+}
+
+#[test]
+fn gui_unregister_keeps_cli_current_and_effective_workspace_consistent() {
+    let user = User::new();
+    let selected = user.initialize("selected");
+    let replacement = user.initialize("replacement");
+    user.run(&["workspace", "add", "main", "selected"]);
+    let registry = daedamnesis::WorkspaceRegistry::at(user.root.path().join("daedamnesis"));
+    registry.unregister_for_gui("main").unwrap();
+    registry.register_for_gui("main", &replacement).unwrap();
+    assert_eq!(
+        user.run(&["workspace", "current"])["result"],
+        json!({"current":"main", "path": selected, "source":"selected"})
+    );
+    assert_eq!(user.run(&["open"])["workspace"], json!(selected));
+    user.run(&["workspace", "use", "main"]);
+    assert_eq!(user.run(&["open"])["workspace"], json!(replacement));
 }
 
 #[test]

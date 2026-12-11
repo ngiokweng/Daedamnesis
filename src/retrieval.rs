@@ -78,13 +78,16 @@ pub struct RetrievalSummaryResponse {
     pub trace_id: RetrievalTraceId,
 }
 
-/// Contextual usage observations available to the ranking rule.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageInputs {
-    /// Number of applications reported as helpful.
-    pub helpful: u64,
-    /// Number of applications reported as unhelpful.
-    pub unhelpful: u64,
+/// Captured report outcomes used only after the established retrieval priorities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportRankingEvidence {
+    /// Current meaningful content group at retrieval time.
+    pub statistics_group: crate::StatisticsGroupId,
+    /// Latest effective Success declarations in this group.
+    pub success: u64,
+    /// Latest effective Failure declarations in this group.
+    pub failure: u64,
 }
 
 /// Visible inputs to a deterministic ranking decision, without a composite score.
@@ -101,8 +104,8 @@ pub struct RankingFactors {
     pub matched_conditions: Vec<String>,
     /// Lifecycle preference at retrieval time.
     pub lifecycle: LifecycleState,
-    /// Available contextual usage observations, without a universal confidence claim.
-    pub usage: UsageInputs,
+    /// Frozen latest report outcomes for the selected current group; Feedback is independent.
+    pub report_evidence: ReportRankingEvidence,
     /// Compatibility of each exact Bundle pin against the supplied analysis facets.
     pub bundle_compatibility: Vec<BundleCompatibility>,
 }
@@ -239,6 +242,7 @@ impl WorkspaceSession {
         }
         let mut candidates = Vec::new();
         let mut diagnostics = Vec::new();
+        let reports = self.stored_reports()?;
         for entry in fs::read_dir(self.experiences.parent().unwrap().join("retrieval-index"))? {
             let entry = entry?;
             if entry
@@ -323,6 +327,13 @@ impl WorkspaceSession {
                     })
                 }))
                 .collect::<Vec<_>>();
+            let experience = self.read(summary.id)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "retrieval index references a missing Experience",
+                )
+            })?;
+            let metrics = crate::ExperienceReportMetrics::from_reports(&experience, &reports);
             let factors = RankingFactors {
                 keyword_matches,
                 matched_facets,
@@ -340,7 +351,11 @@ impl WorkspaceSession {
                     .cloned()
                     .collect(),
                 lifecycle: summary.lifecycle,
-                usage: self.usage_inputs(summary.id)?,
+                report_evidence: ReportRankingEvidence {
+                    statistics_group: metrics.statistics_group,
+                    success: metrics.current_group.success,
+                    failure: metrics.current_group.failure,
+                },
                 bundle_compatibility,
             };
             diagnostics.push(CandidateTrace {
@@ -361,8 +376,17 @@ impl WorkspaceSession {
                 .then_with(|| keyword_tag_evidence(right).cmp(&keyword_tag_evidence(left)))
                 .then_with(|| right.matched_facets.len().cmp(&left.matched_facets.len()))
                 .then_with(|| compatibility_evidence(right).cmp(&compatibility_evidence(left)))
-                .then_with(|| right.usage.helpful.cmp(&left.usage.helpful))
-                .then_with(|| left.usage.unhelpful.cmp(&right.usage.unhelpful))
+                .then_with(|| {
+                    right
+                        .report_evidence
+                        .success
+                        .cmp(&left.report_evidence.success)
+                })
+                .then_with(|| {
+                    left.report_evidence
+                        .failure
+                        .cmp(&right.report_evidence.failure)
+                })
                 .then_with(|| left_id.cmp(right_id))
         });
         let conflicts = self.stored_conflicts()?;
@@ -436,7 +460,7 @@ impl WorkspaceSession {
             query,
             candidates: diagnostics,
             results: results.clone(),
-            rule_version: "lexical-applicability-5".into(),
+            rule_version: "lexical-applicability-6".into(),
             index_version: INDEX_VERSION.into(),
         };
         let directory = self.experiences.parent().unwrap().join("retrieval-traces");
@@ -656,7 +680,7 @@ pub(crate) fn match_facets(
 
 impl crate::Workspace {
     /// Retrieves bounded content after metadata filtering; ranks by lifecycle, explicit facet
-    /// matches, distinct Bundle compatibility facets, helpful use, then fewer unhelpful uses,
+    /// matches, distinct Bundle compatibility facets, current-group Report successes, then fewer failures,
     /// with stable identity breaking ties.
     /// Deprecated records remain discoverable; retired records are available through `read` and traces.
     pub fn retrieve(&self, query: RetrievalQuery) -> io::Result<RetrievalResponse> {
@@ -668,7 +692,9 @@ impl crate::Workspace {
     /// Lowercase Unicode alphanumeric tokens split punctuation, hyphens and underscores. A term
     /// matches a substring of an indexed token. Explicit aliases: dll/lib/libs/libraries/so ->
     /// library, win32/win64 -> windows, osx/macos -> mac. Active records precede Deprecated;
-    /// then more matched terms, tag evidence, established facets, compatibility and usage rank.
+    /// then more matched terms, tag evidence, established facets, compatibility and current-group
+    /// latest effective Report successes followed by fewer failures. Neutral outcomes and Feedback
+    /// do not add positive or negative ranking evidence.
     /// Empty keywords preserve structured retrieval. The bound includes zero and cannot exceed
     /// 100. Original complete results and all candidate evidence persist in the returned trace.
     pub fn retrieve_keywords(
