@@ -1,3 +1,4 @@
+import { Select } from './Select';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { mutate, requestAttempt } from './api';
 import { SystemTime } from './ExperienceDetails';
@@ -110,8 +111,8 @@ function TriageForm({ workspace, feedback, onSaved }: { workspace: string; feedb
   return <form className="review-form" aria-label="Feedback Triage" action={`${feedbackUrl(workspace, feedback.id)}/triage`} method="post" onSubmit={submit}>
     {error && <p className="error" role="alert" ref={errorSummary} tabIndex={-1}>{error}</p>}
     <fieldset disabled={saving}><legend>Review diagnosis</legend>
-      <label htmlFor={`${id}-diagnosis`}>Triage diagnosis</label><select id={`${id}-diagnosis`} name="diagnosis" required value={diagnosis} onChange={event => setDiagnosis(event.target.value)}><option value="">Choose a diagnosis</option><option value="confirmed">Confirm submitted category</option><option value="reclassified">Reclassify cause</option><option value="unresolved">Insufficient evidence</option></select>
-      {diagnosis === 'reclassified' && <><label htmlFor={`${id}-category`}>Reclassified category</label><select id={`${id}-category`} name="category" required value={category} onChange={event => setCategory(event.target.value)}><option value="">Choose a different cause</option>{categories.filter(category => category !== feedback.initial_category).map(category => <option key={category} value={category}>{readable(category)}</option>)}</select></>}
+      <label htmlFor={`${id}-diagnosis`}>Triage diagnosis</label><Select id={`${id}-diagnosis`} name="diagnosis" required value={diagnosis} onChange={event => setDiagnosis(event.target.value)}><option value="">Choose a diagnosis</option><option value="confirmed">Confirm submitted category</option><option value="reclassified">Reclassify cause</option><option value="unresolved">Insufficient evidence</option></Select>
+      {diagnosis === 'reclassified' && <><label htmlFor={`${id}-category`}>Reclassified category</label><Select id={`${id}-category`} name="category" required value={category} onChange={event => setCategory(event.target.value)}><option value="">Choose a different cause</option>{categories.filter(category => category !== feedback.initial_category).map(category => <option key={category} value={category}>{readable(category)}</option>)}</Select></>}
       <label htmlFor={`${id}-reason`}>Triage reason</label><textarea id={`${id}-reason`} name="reason" required rows={3} value={reason} onChange={event => setReason(event.target.value)} />
       <button type="submit">{saving ? 'Saving triage…' : 'Save triage'}</button>
     </fieldset><p aria-live="polite">{status}</p>

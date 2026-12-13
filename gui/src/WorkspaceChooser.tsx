@@ -1,3 +1,5 @@
+import { ArrowUpRight, ChevronDown, FolderInput, FolderOpen, LayoutGrid, List, Plus, RefreshCw, Search, Terminal, Unlink } from 'lucide-react';
+import './chooser.css';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { get, mutate, workspaceUrl, type RegistryListing, type WorkspaceContext } from './api';
 
@@ -13,6 +15,8 @@ export function WorkspaceChooser() {
   const [operationError, setOperationError] = useState('');
   const [removing, setRemoving] = useState<string>();
   const [notice, setNotice] = useState('');
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState<'grid' | 'list'>('grid');
   const errorRef = useRef<HTMLParagraphElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -51,13 +55,18 @@ export function WorkspaceChooser() {
     finally { setBusy(false); }
   };
 
+  const term = search.trim().toLowerCase();
+  const results = listing?.workspaces.filter(({ name, path }) =>
+    name.toLowerCase().includes(term) || path.toLowerCase().includes(term)
+  ) ?? [];
+
   return <main className="chooser">
-    <div className="eyebrow">YOUR KNOWLEDGE COLLECTIONS</div>
-    <div className="heading-row"><h1 id="content" tabIndex={-1}>Choose a workspace</h1><button disabled={busy} onClick={() => setRevision(x => x + 1)}>Refresh registry</button></div>
-    <p className="intro">Open a collection to start reviewing its context. Each window keeps its own workspace.</p>
-    <div className="registry-actions">
-      <button disabled={busy} aria-expanded={mode === 'initialize'} aria-controls="registration-form" onClick={() => { setMode('initialize'); setOperationError(''); }}>Initialize new workspace</button>
-      <button disabled={busy} aria-expanded={mode === 'register'} aria-controls="registration-form" onClick={() => { setMode('register'); setOperationError(''); }}>Register existing workspace</button>
+    <div className="heading-row">
+      <h1 id="content" tabIndex={-1}>Choose a workspace</h1>
+      <div className="registry-actions">
+        <button disabled={busy} aria-label="Register existing workspace" aria-expanded={mode === 'register'} aria-controls="registration-form" onClick={() => { setMode('register'); setOperationError(''); }}><FolderInput />Register existing</button>
+        <button className="primary" disabled={busy} aria-label="Initialize new workspace" aria-expanded={mode === 'initialize'} aria-controls="registration-form" onClick={() => { setMode('initialize'); setOperationError(''); }}><Plus />New workspace</button>
+      </div>
     </div>
     {mode && <form id="registration-form" className="registration-form" aria-labelledby="registration-heading" method="post" action={`/api/workspaces/${mode}`} onSubmit={submit}>
       <h2 id="registration-heading">{mode === 'initialize' ? 'Initialize a new empty workspace' : 'Register an initialized workspace'}</h2>
@@ -69,36 +78,52 @@ export function WorkspaceChooser() {
       <p className="field-hint" id="path-help">Enter the full local directory path on this computer.</p>
       <input id="registry-path" name="path" required aria-describedby="path-help" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={path} disabled={busy} onChange={event => { setPath(event.target.value); setOperationError(''); }} />
       <div className="registry-actions">
-        <button type="submit" disabled={busy}>{busy ? 'Saving…' : mode === 'initialize' ? 'Initialize and open' : 'Register and open'}</button>
+        <button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : mode === 'initialize' ? 'Initialize and open' : 'Register and open'}</button>
         <button type="button" disabled={busy} onClick={() => { setMode(undefined); setOperationError(''); }}>Cancel</button>
       </div>
     </form>}
     {operationError && <p ref={errorRef} tabIndex={-1} role="alert" className="error">{operationError}</p>}
     {notice && <p role="status">{notice}</p>}
+    <div className="registry-toolbar">
+      <div className="search-field">
+        <Search aria-hidden="true" />
+        <input type="search" value={search} aria-label="Search workspaces" placeholder="Search by name or path" onChange={event => { setSearch(event.target.value); setRemoving(undefined); }} />
+      </div>
+      <span className="registry-count" aria-live="polite">{listing && `${results.length} ${results.length === 1 ? 'workspace' : 'workspaces'}`}</span>
+      <button className="icon-button" disabled={busy} title="Refresh registry" aria-label="Refresh registry" onClick={() => setRevision(x => x + 1)}><RefreshCw /></button>
+      <div className="segmented" role="group" aria-label="Workspace layout">
+        <button aria-label="Grid view" title="Grid view" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid /></button>
+        <button aria-label="List view" title="List view" aria-pressed={view === 'list'} onClick={() => setView('list')}><List /></button>
+      </div>
+    </div>
     {error && <p role="alert" className="error">{error}</p>}
     {!listing && !error && <p>Loading registered workspaces…</p>}
     {listing && <>
-      <div className="workspace-grid">
-        {listing.workspaces.map(workspace => <article className="workspace-card" key={workspace.name}>
-          <div className="card-top"><span className="workspace-symbol" aria-hidden="true">W</span>{workspace.current && <span className="badge">CLI saved selection</span>}</div>
-          <h2><a href={workspaceUrl(workspace.name, workspace.path)} aria-label={`Open ${workspace.name}`}>{workspace.name}<span aria-hidden="true"> →</span></a></h2>
-          <p>Registered local workspace</p>
+      <div className={`workspace-grid ${view === 'list' ? 'list-view' : ''}`}>
+        {results.map(workspace => <article className="workspace-card" key={workspace.name}>
+          <div className="folder-symbol" aria-hidden="true"><FolderOpen /></div>
+          <div className="card-title">
+            <h2><a href={workspaceUrl(workspace.name, workspace.path)} aria-label={`Open ${workspace.name}`}>{workspace.name}<ArrowUpRight /></a></h2>
+            {workspace.current && <span className="badge cli-badge"><Terminal />CLI saved selection</span>}
+          </div>
           <code className="workspace-path">{workspace.path}</code>
+          <button id={`remove-${workspace.name}`} className="icon-button unregister-trigger" title="Remove registration" disabled={busy} aria-expanded={removing === workspace.name} onClick={() => { setRemoving(workspace.name); setOperationError(''); }} aria-label={`Remove registration ${workspace.name}`}><Unlink /></button>
           {removing === workspace.name ? <div className="unregister-confirmation">
             <p>Experiences, Bundles and evidence remain on disk.</p>
             <p>The CLI saved workspace remains unchanged. You can register this directory again.</p>
             <div className="registry-actions">
-              <button disabled={busy} onClick={() => remove(workspace.name)} aria-label={`Confirm removal ${workspace.name}`}>Remove registration</button>
+              <button className="danger" disabled={busy} onClick={() => remove(workspace.name)} aria-label={`Confirm removal ${workspace.name}`}>Remove registration</button>
               <button disabled={busy} onClick={() => { setRemoving(undefined); document.getElementById(`remove-${workspace.name}`)?.focus(); }}>Keep registration</button>
             </div>
           </div> : null}
-          <button id={`remove-${workspace.name}`} className="unregister-trigger" disabled={busy} aria-expanded={removing === workspace.name} onClick={() => { setRemoving(workspace.name); setOperationError(''); }} aria-label={`Remove registration ${workspace.name}`}>Remove registration</button>
         </article>)}
       </div>
-      {listing.workspaces.length === 0 && <div className="empty"><h2>No registered workspaces</h2><p>Initialize a new workspace or register an existing directory to begin.</p></div>}
-      <div className="chooser-note"><p>Uses the same registry as <code>ddm workspace list</code>. GUI registration, removal and navigation keep your CLI saved workspace unchanged.</p>
-        <details><summary>Register a workspace with the CLI</summary><pre><code>{'ddm --workspace PATH init\nddm workspace add NAME PATH'}</code></pre></details>
-      </div>
+      {listing.workspaces.length === 0 && <div className="empty"><FolderOpen /><h2>No registered workspaces</h2></div>}
+      {listing.workspaces.length > 0 && !results.length && <div className="empty"><Search /><h2>No matching workspaces</h2><button onClick={() => setSearch('')}>Clear search</button></div>}
+      <details className="chooser-note">
+        <summary><Terminal /><span>Register a workspace with the CLI</span><ChevronDown /></summary>
+        <pre><code>{'ddm --workspace PATH init\nddm workspace add NAME PATH'}</code></pre>
+      </details>
     </>}
   </main>;
 }

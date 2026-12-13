@@ -1,3 +1,4 @@
+import { Select } from './Select';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { mutate, requestAttempt } from './api';
 import { experiencesUrl, type CurrentExperience } from './experiences';
@@ -80,9 +81,9 @@ export function ExperienceEditor({ workspace, current, onSaved, onCancel }: {
         <fieldset className="editor-facets"><legend>Applicability facets</legend>
           {Object.entries(facets).map(([key, values]) => <div key={key}>
             <label htmlFor={`${id}-${key}`}>{key[0].toUpperCase() + key.slice(1)}</label>
-            <select id={`${id}-${key}`} name={key} value={selectedFacets[key] ?? ''} onChange={event => setSelectedFacets({ ...selectedFacets, [key]: event.target.value || null })}>
+            <Select id={`${id}-${key}`} name={key} value={selectedFacets[key] ?? ''} onChange={event => setSelectedFacets({ ...selectedFacets, [key]: event.target.value || null })}>
               <option value="">Any</option>{values.map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}
-            </select>
+            </Select>
           </div>)}
         </fieldset>
         <label htmlFor={`${id}-conditions`}>Additional conditions</label>
@@ -102,7 +103,7 @@ export function ExperienceEditor({ workspace, current, onSaved, onCancel }: {
             <button type="button" onClick={() => setPins([...pins, { id: '', version: '' }])}>Add Bundle reference</button>
           </fieldset>
           <label htmlFor={`${id}-review`}>Originating analysis review (required)</label>
-          <select id={`${id}-review`} name="review" required value={review} onChange={event => setReview(event.target.value)}><option value="">Declare completed review</option><option value="human">Reviewed by a human</option><option value="trusted_automation">Reviewed by trusted automation</option></select>
+          <Select id={`${id}-review`} name="review" required value={review} onChange={event => setReview(event.target.value)}><option value="">Declare completed review</option><option value="human">Reviewed by a human</option><option value="trusted_automation">Reviewed by trusted automation</option></Select>
           {review === 'trusted_automation' && <><label htmlFor={`${id}-pipeline`}>Reviewing pipeline (required)</label><input id={`${id}-pipeline`} name="pipeline" required value={pipeline} onChange={event => setPipeline(event.target.value)} /></>}
         </>}
         {current && <fieldset><legend>Change meaning</legend>

@@ -1,3 +1,4 @@
+import { Moon, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 type Theme = 'A' | 'B';
@@ -27,9 +28,8 @@ export function ThemeSwitcher() {
     setTheme(next);
     try { localStorage.setItem('ddm-theme', next); } catch { /* The palette remains usable when storage is blocked. */ }
   };
-  return <div className="theme-switcher" role="group" aria-label="Theme">
-    <span>Theme</span>
-    <button aria-pressed={theme === 'A'} onClick={() => choose('A')}>A · Ink</button>
-    <button aria-pressed={theme === 'B'} onClick={() => choose('B')}>B · Graphite</button>
+  return <div className="theme-switcher segmented" role="group" aria-label="Theme">
+    <button aria-label="A · Ink" title="Ink" aria-pressed={theme === 'A'} onClick={() => choose('A')}><Sun /><span>Ink</span></button>
+    <button aria-label="B · Graphite" title="Graphite" aria-pressed={theme === 'B'} onClick={() => choose('B')}><Moon /><span>Graphite</span></button>
   </div>;
 }

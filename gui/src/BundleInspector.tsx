@@ -1,3 +1,4 @@
+import { Select } from './Select';
 import { useId, useState } from 'react';
 import { pinKey, type BundleReference, type BundleVersion } from './bundles';
 
@@ -11,10 +12,10 @@ export function BundleInspector({ versions, reference }: { versions: BundleVersi
     <h4>{bundle?.name ?? 'Bundle unavailable'}</h4>
     <p><code>{reference.id}</code></p>
     <label htmlFor={id}>Inspect published version</label>
-    <select id={id} name="inspect_version" value={version} onChange={event => setVersion(event.target.value)}>
+    <Select id={id} name="inspect_version" value={version} onChange={event => setVersion(event.target.value)}>
       {!choices.some(value => value.reference.version === version) && <option value={version}>{version} (unavailable)</option>}
       {choices.map(value => <option key={pinKey(value.reference)} value={value.reference.version}>{value.reference.version}</option>)}
-    </select>
+    </Select>
     {bundle ? <>
       <h4>Usage Contract</h4><p className="bundle-instructions">{bundle.usage_contract.instructions}</p>
       <h4>Environment and dependencies</h4>

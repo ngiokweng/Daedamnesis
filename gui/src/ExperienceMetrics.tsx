@@ -1,18 +1,32 @@
 import { useEffect, useState } from 'react';
 import { get, workspaceUrl } from './api';
-import { experiencesUrl, type ReportMetrics, type ExperienceReportMetrics } from './experiences';
+import { experiencesUrl, type ManagedExperience, type ReportMetrics, type ExperienceReportMetrics } from './experiences';
 
 /** Links totals to reports selecting exactly the requested Experience and optional group. */
-export function ReportEvidenceLink({ workspace, experienceId, title, statisticsGroup }: { workspace: string; experienceId: string; title: string; statisticsGroup?: string }) {
+function ReportEvidenceLink({ workspace, experienceId, title, statisticsGroup }: { workspace: string; experienceId: string; title: string; statisticsGroup?: string }) {
   const params = new URLSearchParams({ view: 'reports', experience_id: experienceId });
   if (statisticsGroup) params.set('statistics_group', statisticsGroup);
   return <a href={`${workspaceUrl(workspace)}&${params}`} aria-label={`View ${statisticsGroup ? 'current group ' : ''}Agent Reports for ${title}`}>{statisticsGroup ? 'View current group Agent Reports' : 'View Agent Reports'}</a>;
 }
 
+const metricNames: (keyof ReportMetrics)[] = ['usage', 'success', 'failure', 'pending', 'cancelled', 'inconclusive'];
+
+export function ReportSummary({ workspace, experience, currentGroup }: {
+  workspace: string; experience: ManagedExperience; currentGroup?: boolean;
+}) {
+  const { lifetime, current_group, statistics_group } = experience.report_metrics;
+  const metrics = currentGroup ? current_group : lifetime;
+  return <details className="report-summary">
+    <summary>Usage {metrics.usage}</summary>
+    {metricNames.slice(1).map(key => <span key={key}>{key[0].toUpperCase() + key.slice(1)} <strong>{metrics[key]}</strong></span>)}
+    {currentGroup && <code>{statistics_group}</code>}
+    <ReportEvidenceLink workspace={workspace} experienceId={experience.id} title={experience.title} statisticsGroup={currentGroup ? statistics_group : undefined} />
+  </details>;
+}
+
 /** Presents all six effective-status counts without inferring outcomes from elapsed time. */
 function MetricCounts({ metrics }: { metrics: ReportMetrics }) {
-  const names: (keyof ReportMetrics)[] = ['usage', 'success', 'failure', 'pending', 'cancelled', 'inconclusive'];
-  return <dl className="report-metrics">{names.map(key => <div key={key}><dt>{key[0].toUpperCase() + key.slice(1)}</dt><dd>{metrics[key]}</dd></div>)}</dl>;
+  return <dl className="report-metrics">{metricNames.map(key => <div key={key}><dt>{key[0].toUpperCase() + key.slice(1)}</dt><dd>{metrics[key]}</dd></div>)}</dl>;
 }
 
 /** Reads validated lifetime and current-group evidence after current-record changes or refresh. */

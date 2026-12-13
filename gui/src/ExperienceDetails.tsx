@@ -1,10 +1,11 @@
+import { Pencil } from 'lucide-react';
 import type { CurrentExperience } from './experiences';
 import { MarkdownPreview } from './MarkdownPreview';
 
 /** Shows persisted system time in local display form with an unambiguous machine-readable value. */
 export function SystemTime({ value }: { value: number }) {
   const date = new Date(value);
-  return <time dateTime={date.toISOString()} title={date.toISOString()}>{date.toLocaleString()}</time>;
+  return <time dateTime={date.toISOString()} title={date.toISOString()}>{date.toLocaleDateString()} <span>{date.toLocaleTimeString()}</span></time>;
 }
 
 /** Reads the complete current Experience without substituting application metrics or historical content. */
@@ -14,8 +15,8 @@ export function ExperienceDetails({ current, onEdit }: { current: CurrentExperie
   return <>
     <p className="eyebrow">EXPERIENCE DETAILS</p>
     <h2>{experience.title}</h2>
-    {onEdit && <button type="button" onClick={onEdit}>Edit Experience</button>}
-    <p><span className="badge">{experience.lifecycle}</span></p>
+    {onEdit && <button type="button" onClick={onEdit}><Pencil />Edit Experience</button>}
+    <p><span className="badge" data-state={experience.lifecycle}>{experience.lifecycle}</span></p>
     <dl className="experience-metadata">
       <dt>Identity</dt><dd><code>{experience.id}</code></dd>
       <dt>Created</dt><dd><SystemTime value={experience.created_at} /></dd>

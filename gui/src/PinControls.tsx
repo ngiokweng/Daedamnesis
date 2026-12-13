@@ -1,9 +1,12 @@
+import { Select } from './Select';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { get, mutate, requestAttempt } from './api';
 import { BundleInspector } from './BundleInspector';
 import { bundlesUrl, pinKey, type BundleReference, type BundleVersion } from './bundles';
 import { experiencesUrl, type CurrentExperience } from './experiences';
 import './bundles.css';
+
+const supportsStyledOptions = CSS.supports('(appearance: base-select) and selector(::picker(select))');
 
 type Row = { key: string; value: string };
 type Outcome = { value: CurrentExperience; replayed: boolean };
@@ -77,11 +80,17 @@ export function PinControls({ workspace, current, onChanged }: {
         <legend>Proposed complete pin set</legend>
         {rows.map((row, index) => <div className="pin-row" key={row.key}>
           <label htmlFor={`${id}-${row.key}`}>Pinned version {index + 1}</label>
-          <select id={`${id}-${row.key}`} name={`pin_${index}`} required value={row.value} onChange={event => setRows(rows.map(value => value.key === row.key ? { ...value, value: event.target.value } : value))}>
+          <Select id={`${id}-${row.key}`} name={`pin_${index}`} required value={row.value} onChange={event => setRows(rows.map(value => value.key === row.key ? { ...value, value: event.target.value } : value))}>
             <option value="">Choose an exact published version</option>
             {row.value && !versions.some(value => pinKey(value.reference) === row.value) && <option value={row.value}>{row.value} (unavailable)</option>}
-            {versions.map(value => <option key={pinKey(value.reference)} value={pinKey(value.reference)}>{value.name} · {value.reference.version} · {value.reference.id}</option>)}
-          </select>
+            {versions.map(({ reference, name }) => {
+              const label = `${name} · ${reference.version}`;
+              const fullLabel = `${label} · ${reference.id}`;
+              return <option key={pinKey(reference)} value={pinKey(reference)} data-id={reference.id} aria-label={fullLabel}>
+                {supportsStyledOptions ? label : fullLabel}
+              </option>;
+            })}
+          </Select>
           <div className="pin-actions"><button type="button" disabled={!versions.some(value => pinKey(value.reference) === row.value)} onClick={() => setInspected(versions.find(value => pinKey(value.reference) === row.value)!.reference)}>Inspect proposed pin {index + 1}</button><button type="button" onClick={() => setRows(rows.filter(value => value.key !== row.key))}>Remove pin {index + 1}</button></div>
         </div>)}
         <button type="button" onClick={() => setRows([...rows, { key: crypto.randomUUID(), value: '' }])}>Add Bundle pin</button>
