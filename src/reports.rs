@@ -237,16 +237,20 @@ impl ReportMetrics {
     pub(crate) fn from_reports<'a>(reports: impl IntoIterator<Item = &'a AgentReport>) -> Self {
         let mut metrics = Self::default();
         for report in reports {
-            metrics.usage += 1;
-            match report.status {
-                ReportStatus::Pending => metrics.pending += 1,
-                ReportStatus::Success => metrics.success += 1,
-                ReportStatus::Failure => metrics.failure += 1,
-                ReportStatus::Cancelled => metrics.cancelled += 1,
-                ReportStatus::Inconclusive => metrics.inconclusive += 1,
-            }
+            metrics.record(report.status);
         }
         metrics
+    }
+
+    pub(crate) fn record(&mut self, status: ReportStatus) {
+        self.usage += 1;
+        match status {
+            ReportStatus::Pending => self.pending += 1,
+            ReportStatus::Success => self.success += 1,
+            ReportStatus::Failure => self.failure += 1,
+            ReportStatus::Cancelled => self.cancelled += 1,
+            ReportStatus::Inconclusive => self.inconclusive += 1,
+        }
     }
 }
 
@@ -557,6 +561,28 @@ impl WorkspaceSession {
         }
         Ok(reports)
     }
+    /// Reads one immutable snapshot so live polling only loads evidence for the visible page.
+    pub(crate) fn application_snapshot(
+        &self,
+        id: ApplicationSnapshotId,
+    ) -> io::Result<ApplicationSnapshot> {
+        let path = self
+            .experiences
+            .parent()
+            .unwrap()
+            .join("application-snapshots")
+            .join(format!("{id}.json"));
+        let snapshot: ApplicationSnapshot = serde_json::from_slice(&std::fs::read(path)?)?;
+        if snapshot.id != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Application Snapshot identity mismatch",
+            ));
+        }
+        snapshot.selection.validate()?;
+        Ok(snapshot)
+    }
+
     pub(crate) fn application_snapshots(&self) -> io::Result<Vec<ApplicationSnapshot>> {
         crate::interchange::records(
             &self
@@ -798,17 +824,7 @@ impl Workspace {
         let Some(report) = session.report_at_cursor(id, cursor)? else {
             return Ok(None);
         };
-        let snapshot = session
-            .application_snapshots()?
-            .into_iter()
-            .find(|s| s.id == report.snapshot_id)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "report references missing Application Snapshot",
-                )
-            })?;
-        snapshot.selection.validate()?;
+        let snapshot = session.application_snapshot(report.snapshot_id)?;
         let linked_feedback = crate::interchange::records(
             &session
                 .experiences

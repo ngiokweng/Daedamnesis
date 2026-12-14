@@ -57,6 +57,8 @@ fn polling_reopens_authoritative_reports_and_keeps_history_pages_stable() {
             Some(initial.activity_cursor),
         )
         .unwrap();
+    assert_eq!(frozen.titles[&first.snapshot_id], "Original method");
+    assert_eq!(frozen.totals.pending, 1);
     assert_eq!(frozen.page.items, vec![first]);
     assert_eq!(frozen.page.total, 1);
     assert_eq!(frozen.new_activity, 1);
@@ -72,6 +74,8 @@ fn polling_reopens_authoritative_reports_and_keeps_history_pages_stable() {
         )
         .unwrap();
     assert_eq!(latest.page.total, 2);
+    assert_eq!(latest.totals.usage, 2);
+    assert_eq!(latest.titles.len(), 1);
     assert_eq!(latest.page.items, vec![second]);
     assert_eq!(latest.new_activity, 0);
 }
@@ -150,12 +154,16 @@ fn completion_activity_counts_departures_and_preserves_the_pending_reading_view(
         .unwrap();
     assert_eq!(success.new_activity, 1);
     assert_eq!(success.page.total, 0);
+    assert_eq!(success.totals.pending, 1);
+    assert_eq!(success.totals.success, 0);
+    assert!(success.titles.is_empty());
     assert_eq!(success.latest_report_id, Some(report.id));
     let reopened = Workspace::open(local.path())
         .unwrap()
         .poll_reports(ReportQuery::default(), None)
         .unwrap();
     assert_eq!(reopened.page.items[0].status, ReportStatus::Success);
+    assert_eq!(reopened.totals.success, 1);
     assert!(reopened.activity_cursor > initial.activity_cursor);
 }
 

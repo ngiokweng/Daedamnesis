@@ -24,6 +24,10 @@ pub struct ReportActivity {
 pub struct ReportLivePage {
     /// Page as of the requested reading cursor, or current page when following.
     pub page: ReportPage,
+    /// Effective outcomes at the reading cursor, before status filtering and pagination.
+    pub totals: ReportMetrics,
+    /// Titles from the exact snapshots selected by this page's reports.
+    pub titles: BTreeMap<ApplicationSnapshotId, String>,
     /// Latest durable activity observed in this workspace.
     pub activity_cursor: u64,
     /// Matching declarations since the reading cursor, including departures from a status filter.
@@ -211,6 +215,7 @@ impl Workspace {
         let mut new_activity = 0;
         let mut latest = None;
         let mut history = Vec::new();
+        let mut totals = ReportMetrics::default();
         for mut report in reports.into_iter().filter(matches_identity) {
             for event in &report.activity {
                 // A departure from the selected status changes that view too (e.g. Pending -> Success).
@@ -241,6 +246,7 @@ impl Workspace {
             else {
                 continue;
             };
+            totals.record(event.status);
             if !query.status.is_none_or(|v| v == event.status) {
                 continue;
             }
@@ -251,14 +257,31 @@ impl Workspace {
         }
         history.sort_by_key(|item| std::cmp::Reverse((item.0, item.1.id)));
         let total = history.len();
+        let items: Vec<_> = history
+            .into_iter()
+            .skip(query.offset)
+            .take(query.page_size)
+            .map(|(_, report)| report)
+            .collect();
+        let mut titles = BTreeMap::new();
+        for report in &items {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                titles.entry(report.snapshot_id)
+            {
+                entry.insert(
+                    session
+                        .application_snapshot(report.snapshot_id)?
+                        .selection
+                        .experience
+                        .title,
+                );
+            }
+        }
         Ok(ReportLivePage {
+            totals,
+            titles,
             page: ReportPage {
-                items: history
-                    .into_iter()
-                    .skip(query.offset)
-                    .take(query.page_size)
-                    .map(|(_, report)| report)
-                    .collect(),
+                items,
                 total,
                 offset: query.offset,
                 page_size: query.page_size,
