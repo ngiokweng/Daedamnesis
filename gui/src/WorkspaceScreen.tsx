@@ -1,4 +1,4 @@
-import { ArrowLeftRight, BookOpen, FileChartColumn, Folder } from 'lucide-react';
+import { Activity, BookOpen, ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { get, workspaceUrl, type WorkspaceContext } from './api';
 import { ExperienceBrowser } from './ExperienceBrowser';
@@ -12,7 +12,7 @@ export function WorkspaceScreen({ name }: { name: string }) {
   const [error, setError] = useState('');
   useEffect(() => {
     const abort = new AbortController();
-    document.title = `${reports ? 'Agent Reports · ' : ''}${name} · Daedamnesis`;
+    document.title = `${reports ? 'AI usage · ' : ''}${name} · Daedamnesis`;
     setContext(undefined);
     setError('');
     get<WorkspaceContext>(`/api/workspaces/${encodeURIComponent(name)}/context`, abort.signal).then(context => {
@@ -28,17 +28,15 @@ export function WorkspaceScreen({ name }: { name: string }) {
   }, [name, reports]);
 
   return <main className="workbench">
-    <div className="heading-row">
-      <h1 id="content" tabIndex={-1}>{name}</h1>
-      <a className="switch-workspace" href="/"><ArrowLeftRight />Switch workspace</a>
+    <div className="workspace-nav">
+      <h1 aria-label={name} id="content" tabIndex={-1}>
+        <a href="/" title={context?.path} aria-label={`Switch workspace, ${name}`}>{name}<ChevronDown /></a>
+      </h1>
+      <nav className="workspace-tabs" aria-label="Workspace">
+        <a href={workspaceUrl(name)} aria-current={!reports ? 'page' : undefined}><BookOpen />Experiences</a>
+        <a href={`${workspaceUrl(name)}&view=reports`} aria-current={reports ? 'page' : undefined}><Activity />AI usage</a>
+      </nav>
     </div>
-    {context && <div className="context-bar">
-      <span className="ready">Workspace ready</span><Folder /><code>{context.path}</code>
-    </div>}
-    <nav className="workspace-tabs" aria-label="Workspace">
-      <a href={workspaceUrl(name)} aria-current={!reports ? 'page' : undefined}><BookOpen />Experiences</a>
-      <a href={`${workspaceUrl(name)}&view=reports`} aria-current={reports ? 'page' : undefined}><FileChartColumn /><span role="heading" aria-level={2}>Agent Reports</span></a>
-    </nav>
     {error && <div className="empty"><p role="alert" className="error">{error}</p><a href="/">Choose another workspace</a></div>}
     {!context && !error && <p>Opening workspace…</p>}
     {context && (reports ? <ReportBrowser key={name} workspace={name} /> : <ExperienceBrowser key={name} workspace={name} />)}

@@ -8,8 +8,3 @@ export type Feedback = {
   triage: FeedbackTriage;
 };
 export type FeedbackDiagnostics = { feedback: Feedback; trace: { id: string; rule_version: string; index_version: string; query: unknown; candidates: unknown[]; results: unknown[] } | null };
-
-/** Resolves diagnostic operations against the explicitly selected workspace. */
-export function feedbackUrl(workspace: string, id: string): string {
-  return `/api/workspaces/${encodeURIComponent(workspace)}/feedback/${encodeURIComponent(id)}`;
-}

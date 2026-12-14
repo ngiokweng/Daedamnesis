@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures';
 import { join } from 'node:path';
 
-test('workspace search filters by name and path in both layouts', async ({ page, host }) => {
+test('workspace search filters by name and path', async ({ page, host }) => {
   const path = join(host.root, 'archive');
   host.cli('--workspace', path, 'init');
   host.cli('workspace', 'add', 'samples', path);
@@ -9,13 +9,11 @@ test('workspace search filters by name and path in both layouts', async ({ page,
   const search = page.getByRole('searchbox', { name: 'Search workspaces' });
   await search.fill('ARCHIVE');
   await expect(page.getByRole('article')).toHaveCount(1);
-  await page.getByRole('button', { name: 'List view' }).click();
   await expect(page.getByRole('link', { name: 'Open samples' })).toBeVisible();
   await search.fill('missing');
   await page.getByRole('button', { name: 'Clear search' }).click();
   await expect(page.getByRole('article')).toHaveCount(3);
   await search.fill('alp');
-  await page.getByRole('button', { name: 'Grid view' }).click();
   await expect(page.getByRole('article')).toHaveCount(1);
   await expect(page.getByRole('link', { name: 'Open alpha' })).toBeVisible();
 });
@@ -40,30 +38,28 @@ test('narrow layouts keep Experience details and report summaries reachable', as
   expect(await fits()).toBe(true);
   await details.getByRole('button', { name: 'Back to list' }).click();
   await expect(record).toBeFocused();
-  const row = page.getByRole('row').filter({ has: record });
-  await row.getByText('Usage 0', { exact: true }).last().click();
-  await row.getByRole('link', { name: /View current group/ }).click();
-  await page.getByRole('button', { name: 'Filters (2)', exact: true }).click();
-  await expect(page.getByLabel('Statistics group identity')).not.toHaveValue('');
+  await expect(details.getByText('No AI uses yet')).toBeVisible();
+  await page.getByRole('link', { name: 'AI usage' }).click();
+  await expect(page.getByRole('status')).toContainText('0 reports');
   expect(await fits()).toBe(true);
 });
 
-
-test('filter menus support keyboard navigation, dismissal and pointer selection', async ({ page, host }) => {
+test('filter menus support dismissal and direct pointer and keyboard selection', async ({ page, host }) => {
   await page.goto(`${host.url}workspace?workspace=alpha`);
-  const field = page.getByRole('combobox', { name: 'Lifecycle', exact: true });
+  const field = page.getByRole('combobox', { name: 'Lifecycle' });
   await field.focus();
   await page.keyboard.press('Space');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Escape');
-  await expect(field).toHaveValue('');
-  await field.click();
-  await page.getByRole('option', { name: 'Active', exact: true }).click();
   await expect(field).toHaveValue('active');
+  await field.click();
+  await page.getByRole('option', { name: 'Retired' }).click();
+  await expect(field).toHaveValue('retired');
   await page.getByRole('button', { name: /Graphite/ }).click();
   await field.focus();
   await page.keyboard.press('Space');
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Enter');
   await expect(field).toHaveValue('deprecated');
+  await expect(page.getByRole('button', { name: 'Apply filters' })).toHaveCount(0);
 });

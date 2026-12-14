@@ -19,7 +19,7 @@
   font: 15px/1.55 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
   background: var(--canvas);
   color: var(--ink);
-  --header-height: 4.6rem;
+  --header-height: 3.9rem;
   scroll-padding-top: var(--header-height);
   accent-color: var(--accent);
 }
@@ -69,34 +69,36 @@ button {
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
-button:enabled:hover { border-color: var(--muted); background: var(--soft); }
+button:enabled:hover:where(:not(.item-title)) { border-color: var(--muted); background: var(--soft); }
 button:disabled { cursor: default; opacity: .5; box-shadow: none; }
-button.primary, .editor-actions button[type=submit] { color: var(--panel); background: var(--accent); border-color: var(--accent); }
-button.primary:enabled:hover, .editor-actions button[type=submit]:enabled:hover { background: color-mix(in srgb, var(--accent) 83%, var(--ink)); border-color: transparent; }
-button.danger, .permanent-delete > button, .permanent-delete dialog > button:first-of-type { color: var(--danger); border-color: currentColor; }
+button.primary { color: var(--panel); background: var(--accent); border-color: var(--accent); }
+button.primary:enabled:hover { background: color-mix(in srgb, var(--accent) 83%, var(--ink)); border-color: transparent; }
+button.danger { color: var(--danger); border-color: currentColor; }
 .icon-button, .segmented button { padding: 0; width: 40px; flex: none; }
 .segmented { display: flex; flex: none; padding: 3px; gap: 2px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; }
 .segmented button { min-height: 32px; width: 34px; border: 1px solid transparent; color: var(--muted); background: transparent; box-shadow: none; border-radius: 5px; }
 .segmented button:enabled:hover { color: var(--ink); border-color: transparent; }
 .segmented button[aria-pressed=true], .segmented button[aria-pressed=true]:hover { background: var(--panel); color: var(--accent); border-color: var(--line); box-shadow: var(--shadow); }
-.search-field { position: relative; }
-.search-field > .lucide { position: absolute; left: .8rem; bottom: 12px; pointer-events: none; color: var(--muted); }
-.search-field input[type=search] { padding-inline-start: 2.45rem; width: 100%; }
-.app-header, .brand, .local-label, .heading-row { display: flex; align-items: center; gap: .65rem; }
+.search-field, .sort-field { position: relative; min-width: 0; }
+:is(.search-field, .sort-field) > .lucide {
+  position: absolute; inset-inline-start: .85rem; top: 50%; translate: 0 -50%;
+  pointer-events: none; color: var(--muted);
+}
+.search-field input[type=search], .sort-field select {
+  padding-inline-start: 2.5rem; width: 100%; box-shadow: var(--shadow); border-radius: 8px;
+}
+.app-header, .brand, .heading-row { display: flex; align-items: center; gap: .65rem; }
 .app-header { position: fixed; inset: 0 0 auto; height: var(--header-height); z-index: 3; padding: .85rem var(--gutter); border-bottom: 1px solid var(--line); background: var(--panel); gap: 1.5rem; }
 .brand { color: var(--ink); text-decoration: none; font-size: 1.18rem; font-weight: 700; margin-right: auto; }
 .brand:hover { text-decoration: none; }
 .brand-mark { width: 34px; height: 34px; padding: 5px; border-radius: 8px; background: var(--accent); color: var(--panel); }
-.local-label { font-size: .85rem; color: var(--muted); }
 .theme-switcher button { width: auto; padding: 0 .7rem; font-size: .83rem; }
 .heading-row { justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
 .heading-row h1 { margin: 0; }
-.eyebrow { font-size: .76rem; font-weight: 600; color: var(--accent); margin-bottom: .5rem; }
-.field-hint, .availability { color: var(--muted); font-size: .86rem; margin-block: .3rem .5rem; }
-.badge, .ready { display: inline-flex; align-items: center; gap: .42rem; color: var(--muted); background: var(--soft); border-radius: 5px; padding: .2rem .55rem; font-size: .78rem; font-weight: 600; }
-.badge::before, .ready::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge { display: inline-flex; align-items: center; gap: .42rem; color: var(--muted); background: var(--soft); border-radius: 5px; padding: .2rem .55rem; font-size: .78rem; font-weight: 600; }
+.badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .badge { text-transform: capitalize; }
-.ready, [data-state=active], [data-state=success] { color: var(--positive); background: var(--positive-bg); }
+[data-state=active], [data-state=success] { color: var(--positive); background: var(--positive-bg); }
 [data-state=deprecated], [data-state=pending] { color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, var(--panel)); }
 .error, [data-state=failure], .unregister-confirmation { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--panel)); }
 .error { padding: .8rem 1rem; border-left: 3px solid; border-radius: 4px; }
@@ -108,14 +110,11 @@ button.danger, .permanent-delete > button, .permanent-delete dialog > button:fir
 @media (width < 650px) {
   h1 { font-size: 1.55rem; }
   .app-header { gap: .5rem; }
-  .local-label, .theme-switcher span { display: none; }
+  .theme-switcher span { display: none; }
   .theme-switcher button { width: 34px; padding: 0; }
   input, select, textarea { font-size: 16px; }
 }
 @media (pointer: coarse) {
   button, summary, .segmented button { min-height: 44px; }
   .icon-button, .segmented button { min-width: 44px; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  button, a, .workspace-card { transition: background-color .15s, border-color .15s, box-shadow .15s, color .15s; }
 }

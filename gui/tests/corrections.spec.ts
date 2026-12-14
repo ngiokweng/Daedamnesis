@@ -13,7 +13,7 @@ test('Agent corrections preserve readable declarations and Feedback while frozen
   await page.goto(`${host.url}workspace?workspace=alpha&view=reports`);
   await page.getByRole('button', { name: /Inspect correction history/ }).click();
   const detail = page.getByRole('complementary', { name: 'Agent Report details' });
-  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('success');
+  await expect(detail.locator('.badge')).toContainText('success');
   const correction = { request_id: 'correct-failure', report_id: report.id, agent: 'applying-agent', reason: 'External reproduction disproved the original claim', outcome: 'failure', feedback: { analysis_context: 'Packed PE', initial_category: 'experience_content_error', observation: 'Reproduction failed on the retained method', trace_id: null, external_result: null } };
   command(['report', 'correct'], correction);
   expect(command(['report', 'correct'], correction).replayed).toBe(true);
@@ -31,7 +31,7 @@ test('Agent corrections preserve readable declarations and Feedback while frozen
   const feedbackLink = history.getByRole('link', { name: /Feedback for correction 1/ });
   await feedbackLink.focus(); await page.keyboard.press('Enter');
   await expect(detail.getByText('Reproduction failed on the retained method', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Follow latest activity', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /Inspect correction history/ }).click();
   command(['report', 'correct'], { request_id: 'correct-success', report_id: report.id, agent: 'applying-agent', reason: 'Correct environment confirms the method', outcome: 'success' });
   await expect(page.getByRole('status')).toContainText('1 new activity');
   await expect(history.getByText('Correct environment confirms the method', { exact: true })).toHaveCount(0);
@@ -40,13 +40,13 @@ test('Agent corrections preserve readable declarations and Feedback while frozen
   for (const theme of [/Graphite/, /Ink/]) {
     await page.getByRole('button', { name: theme }).click();
     await expect(history.getByRole('listitem')).toHaveCount(2);
+    await expect(page.getByRole('button', {name:'All 2'})).toBeVisible();
     await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('success');
     await expect(detail.getByText('Reproduction failed on the retained method', { exact: true })).toHaveCount(1);
   }
-  await detail.getByLabel('Reviewer', { exact: true }).fill('Human analyst');
-  await detail.getByLabel('Independent interpretation', { exact: true }).fill('Human review remains independent of both Agent corrections.');
-  await detail.getByRole('button', { name: 'Add interpretation', exact: true }).click();
-  await expect(detail.getByText('Human review remains independent of both Agent corrections.', { exact: true })).toBeVisible();
+  command(['report', 'interpret'], { request_id: 'review', report_id: report.id, reviewer: 'Human analyst', interpretation: 'Human review remains independent of both Agent corrections.' });
+  await page.reload();
+  await expect(detail.getByText(/Human review remains independent/)).toBeVisible();
   expect(host.cli('--workspace', path, 'report', 'metrics', experience.id).result.lifetime).toMatchObject({ usage: 2, success: 1, failure: 0, pending: 1 });
   await history.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('correction-history.png'), fullPage: true });

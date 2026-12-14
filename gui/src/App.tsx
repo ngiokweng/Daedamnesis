@@ -1,4 +1,4 @@
-import { Layers, HardDrive } from 'lucide-react';
+import { Layers } from 'lucide-react';
 import { WorkspaceChooser } from './WorkspaceChooser';
 import { WorkspaceScreen } from './WorkspaceScreen';
 import { ThemeSwitcher } from './ThemeSwitcher';
@@ -10,7 +10,6 @@ export function App() {
     <a className="skip-link" href="#content">Skip to content</a>
     <header className="app-header">
       <a className="brand" href="/" aria-label="Daedamnesis workspaces"><Layers className="brand-mark" aria-hidden="true" />Daedamnesis</a>
-      <span className="local-label"><HardDrive /> Local storage</span>
       <ThemeSwitcher />
     </header>
     {location.pathname === '/workspace' && workspace

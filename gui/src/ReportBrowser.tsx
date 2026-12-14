@@ -1,157 +1,138 @@
-import { Select } from './Select';
-import { BackToList, FilterBar, FilterActions, Pagination, showDetails } from './BrowserControls';
-import { FileText, Pause, Play } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { get } from './api';
+import { useEffect, useRef, useState } from 'react';
+import { get, workspaceUrl } from './api';
+import { BackToList, Pagination, showDetails } from './BrowserControls';
 import { SystemTime } from './ExperienceDetails';
-import { ReportReview } from './ReportReview';
-import { reportsUrl, type ReportPage, type ReportDetail, type ReportLivePage } from './reports';
+import { outcomes } from './ExperienceMetrics';
+import { ReportEvidence } from './ReportEvidence';
+import { experiencesUrl, type CurrentExperience } from './experiences';
+import { reportsUrl, type ReportDetail, type ReportLivePage } from './reports';
 import './reports.css';
 
-type Filters = { agent: string; task: string; session: string; status: string; experience_id: string; statistics_group: string; page_size: string };
-const initialFilters: Filters = { agent: '', task: '', session: '', status: '', experience_id: new URLSearchParams(location.search).get('experience_id') ?? '', statistics_group: new URLSearchParams(location.search).get('statistics_group') ?? '', page_size: '25' };
+const scope = new URLSearchParams(location.search);
+const experience = scope.get('experience_id');
+const group = scope.get('statistics_group');
+const initial = { status: '', offset: 0, agent: '' };
 
-/** Reads bounded report pages and immutable selected evidence from the shared Workspace core. */
+/** Follows AI applications until the reader chooses a specific report or page. */
 export function ReportBrowser({ workspace }: { workspace: string }) {
-  const [filters, setFilters] = useState(initialFilters);
-  const [query, setQuery] = useState({ filters: initialFilters, offset: 0 });
-  const [page, setPage] = useState<ReportPage>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [query, setQuery] = useState(initial);
+  const [live, setLive] = useState<ReportLivePage>();
   const [selected, setSelected] = useState<string>();
-  const [detail, setDetail] = useState<ReportDetail>();
-  const [detailError, setDetailError] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const [following, setFollowing] = useState(true);
-  const [followSelection, setFollowSelection] = useState(false);
   const [cursor, setCursor] = useState<number>();
-  const [newActivity, setNewActivity] = useState(0);
-  const [detailRevision, setDetailRevision] = useState(0);
+  const [detail, setDetail] = useState<ReportDetail>();
+  const [error, setError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [title, setTitle] = useState(experience);
   const inspector = useRef<HTMLElement>(null);
-  const table = useRef<HTMLDivElement>(null);
-  const readingCursor = useRef<number | undefined>(undefined);
+  const list = useRef<HTMLDivElement>(null);
+  const url = reportsUrl(workspace);
+  const page = live?.page;
+  const id = selected ?? page?.items[0]?.id;
+  const revision = page?.items.find(row => row.id === id)?.activity_sequence;
+
+  useEffect(() => {
+    if (!experience) return;
+    const abort = new AbortController();
+    get<CurrentExperience>(`${experiencesUrl(workspace)}/${encodeURIComponent(experience)}`, abort.signal)
+      .then(value => setTitle(value.experience.title))
+      .catch(error => { if (!abort.signal.aborted) setTitle(error.message); });
+    return () => abort.abort();
+  }, [workspace]);
 
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const params = new URLSearchParams({ offset: String(query.offset), page_size: query.filters.page_size });
-    for (const key of ['agent', 'task', 'session', 'status', 'experience_id', 'statistics_group'] as const) if (query.filters[key]) params.set(key, query.filters[key]);
-    if (!following && cursor !== undefined) params.set('cursor', String(cursor));
-    setLoading(true);
+    const params = new URLSearchParams({ offset: String(query.offset) });
+    if (experience) params.set('experience_id', experience);
+    if (group) params.set('statistics_group', group);
+    if (query.status) params.set('status', query.status);
+    if (query.agent) params.set('agent', query.agent);
+    if (cursor !== undefined) params.set('cursor', String(cursor));
+
     async function poll() {
       try {
-        const result = await get<ReportLivePage>(`${reportsUrl(workspace)}/live?${params}`, abort.signal);
-        if (abort.signal.aborted) return;
-        readingCursor.current = result.page.activity_cursor;
-        setPage(result.page); setNewActivity(result.new_activity); setError('');
-        if (following && followSelection) {
-          setSelected(result.latest_report_id ?? undefined);
-          setDetailRevision(result.activity_cursor);
-        }
+        const result = await get<ReportLivePage>(`${url}/live?${params}`, abort.signal);
+        setLive(result);
+        setError('');
       } catch (error) {
         if (!abort.signal.aborted) setError((error as Error).message);
       } finally {
-        if (!abort.signal.aborted) {
-          setLoading(false);
-          timer = setTimeout(poll, 1000);
-        }
+        if (!abort.signal.aborted) timer = setTimeout(poll, 1000);
       }
     }
     void poll();
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [workspace, query, refresh, following, followSelection, cursor]);
-  const detailCursor = following ? undefined : cursor;
+  }, [url, query, cursor]);
+
   useEffect(() => {
-    if (!selected) { setDetail(undefined); return; }
+    if (!id) return;
     const abort = new AbortController();
-    setDetail(previous => previous?.report.id === selected ? previous : undefined); setDetailError('');
-    if (inspector.current && detail?.report.id !== selected) inspector.current.scrollTop = 0;
-    get<ReportDetail>(`${reportsUrl(workspace)}/${encodeURIComponent(selected)}${detailCursor === undefined ? '' : `?cursor=${detailCursor}`}`, abort.signal).then(setDetail).catch(error => {
-      if (!abort.signal.aborted) setDetailError(error.message);
-    });
+    setDetailError('');
+    const at = cursor === undefined ? '' : `?cursor=${cursor}`;
+    get<ReportDetail>(`${url}/${id}${at}`, abort.signal).then(setDetail)
+      .catch(error => { if (!abort.signal.aborted) setDetailError(error.message); });
     return () => abort.abort();
-  }, [workspace, selected, detailRevision, detailCursor]);
+  }, [url, id, revision, cursor]);
+
+  useEffect(() => { if (inspector.current) inspector.current.scrollTop = 0; }, [id]);
 
   function pause() {
-    if (following && readingCursor.current !== undefined) { setCursor(readingCursor.current); setFollowing(false); setFollowSelection(false); }
+    setCursor(page?.activity_cursor);
   }
-  function navigate(offset: number) { pause(); setQuery({ ...query, offset }); }
-  function follow() {
-    setFollowing(true); setFollowSelection(true); setCursor(undefined); setQuery({ ...query, offset: 0 });
-    if (inspector.current) inspector.current.scrollTop = 0;
-    if (table.current) table.current.scrollTop = 0;
-  }
-  function apply(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setQuery({ filters: { ...filters }, offset: 0 });
-  }
-  return <>
-    <FilterBar active={[query.filters.agent, query.filters.task, query.filters.session, query.filters.experience_id, query.filters.statistics_group, query.filters.status].filter(Boolean).length}>
-      <form className="experience-filters report-filters" aria-label="Filter Agent Reports" action={reportsUrl(workspace)} method="get" onSubmit={apply}>
-        {(['agent', 'task', 'session', 'experience_id', 'statistics_group'] as const).map(key => <div key={key}><label htmlFor={`report-${key}`}>{key === 'experience_id' ? 'Experience' : key === 'statistics_group' ? 'Statistics group' : key[0].toUpperCase() + key.slice(1)} identity</label><input id={`report-${key}`} name={key} value={filters[key]} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setFilters({ ...filters, [key]: event.target.value })} /></div>)}
-        <div><label htmlFor="report-status">Report status</label><Select status id="report-status" name="status" value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">All states</option><option value="pending">Pending</option><option value="success">Success</option><option value="failure">Failure</option><option value="cancelled">Cancelled</option><option value="inconclusive">Inconclusive</option></Select></div>
-        <div><label htmlFor="report-page-size">Reports per page</label><Select id="report-page-size" name="page_size" value={filters.page_size} onChange={event => setFilters({ ...filters, page_size: event.target.value })}><option>10</option><option>25</option><option>50</option><option>100</option></Select></div>
-        <FilterActions loading={loading} refresh={() => setRefresh(value => value + 1)} />
-      </form>
-    </FilterBar>
-    <div className="results-bar">
-      <p role="status" className="experience-count">{page ? `${page.total} ${page.total === 1 ? 'report' : 'reports'} · ${page.total ? page.offset + 1 : 0}–${Math.min(page.offset + page.page_size, page.total)} shown${!following ? ` · ${newActivity} new ${newActivity === 1 ? 'activity' : 'activities'}` : ''}` : ''}</p>
-      <div className="report-live-controls">
-        <span className={following ? 'ready' : undefined}>{following ? 'Live updates' : 'Reading history; position preserved'}</span>
-        <button type="button" disabled={following && !page} onClick={following ? pause : follow}>
-          {following ? <><Pause />Pause live updates</> : <><Play />Follow latest activity</>}
-        </button>
-      </div>
-    </div>
-    {error && <p role="alert" className="error">{error}</p>}
-    <div className="workspace-panel"><div className="table-split experience-split">
-      <div className="experience-list">
-        <div ref={table} onScroll={event => { if (event.currentTarget.scrollTop > 0) pause(); }} className="table-wrap experience-table report-table" role="region" aria-label="Agent Reports table" tabIndex={0} aria-busy={loading}>
-          <table><caption className="visually-hidden">Agent Reports in {workspace}, newest activity first</caption><thead><tr><th scope="col">Reason</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Ended</th></tr></thead><tbody>
-            {page?.items.map(report => <tr key={report.id} className={selected === report.id ? 'selected' : ''}>
-              <th scope="row"><button type="button" className="item-title" aria-pressed={selected === report.id} onClick={() => { pause(); setSelected(report.id); showDetails(inspector.current); }}>{report.start.reason}<span className="report-number"> · #{report.sequence}</span></button><div className="experience-tags">{report.start.task} / {report.start.session}</div></th>
-              <td>{report.start.agent}</td><td><span className="badge" data-state={report.status}>{report.status[0].toUpperCase() + report.status.slice(1)}</span></td><td><SystemTime value={report.started_at} /></td><td>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</td>
-            </tr>)}
-          </tbody></table>
-          {!page && loading && <p className="empty">Opening Agent Reports…</p>}
-          {page?.items.length === 0 && <p className="empty">{page.total ? 'No records on this page. Return to the first page or refresh.' : 'No Agent Reports match this query.'}</p>}
-        </div>
-        <Pagination label="Agent Report pages" loading={loading} page={page} navigate={navigate} />
-      </div>
-      <aside ref={inspector} onScroll={event => { if (event.currentTarget.scrollTop > 0) pause(); }} className="inspector experience-inspector report-inspector" aria-label="Agent Report details" tabIndex={0}>
-        {selected && <BackToList />}
-        {!selected && <div className="empty"><FileText /><h2>Select an Agent Report</h2></div>}
-        {selected && !detail && !detailError && <p>Opening Agent Report…</p>}
-        {detailError && <p role="alert" className="error">{detailError}</p>}
-        {detail && <><ReportEvidence detail={detail} /><ReportReview key={`${workspace}/${detail.report.id}`} workspace={workspace} detail={detail} /></>}
-      </aside>
-    </div></div>
-  </>;
-}
 
-/** Presents original Agent declarations separately from their immutable selected content. */
-function ReportEvidence({ detail }: { detail: ReportDetail }) {
-  const { report, snapshot } = detail;
-  const selection = snapshot.selection;
-  const content = selection.experience;
+  function navigate(changes: Partial<typeof query>) {
+    setQuery({ ...query, offset: 0, ...changes });
+    setSelected(undefined);
+    if (list.current) list.current.scrollTop = 0;
+  }
+
   return <>
-    <p className="eyebrow">AGENT REPORT</p><h2>{content.title}</h2><p><span className="badge" data-state={report.status}>{report.status[0].toUpperCase() + report.status.slice(1)}</span></p>
-    <p>{report.start.reason}</p>
-    <dl className="experience-metadata"><dt>Report identity</dt><dd><code>{report.id}</code></dd><dt>Agent</dt><dd>{report.start.agent}</dd><dt>Task</dt><dd>{report.start.task}</dd><dt>Session</dt><dd>{report.start.session}</dd><dt>Started</dt><dd><SystemTime value={report.started_at} /></dd><dt>Original workspace</dt><dd><code>{report.workspace}</code></dd></dl>
-    <p className="availability">The Agent registered this application before use. Pending records await a completion declaration; elapsed time does not imply failure.</p>
-    <section aria-label="Original completion"><dl className="experience-metadata"><dt>Original completion</dt><dd>{report.completion?.outcome ?? 'Awaiting declaration'}</dd><dt>Ended</dt><dd>{report.completion ? <SystemTime value={report.completion.completed_at} /> : 'Awaiting completion'}</dd></dl>{report.completion?.feedback_id && <p><a href={`#feedback-${report.completion.feedback_id}`}>Feedback for original completion</a></p>}</section>
-    <section aria-label="Report Corrections"><h3>Report Corrections</h3><p>Agent amendments change the current outcome while preserving the original declaration and one application.</p>
-      {report.corrections.length ? <ol className="report-corrections">{report.corrections.map((correction, index) => <li key={correction.activity_sequence}>
-        <p><strong>Correction {index + 1}: {correction.outcome}</strong> / <SystemTime value={correction.recorded_at} /></p>
-        <p>Reporting Agent: {correction.agent}</p><p className="review-observation">{correction.reason}</p>
-        {correction.feedback_id && <p><a href={`#feedback-${correction.feedback_id}`}>Feedback for correction {index + 1}</a></p>}
-      </li>)}</ol> : <p>No Report Corrections recorded.</p>}
-    </section>
-    <h3>Selected content</h3><pre className="experience-content">{content.content}</pre>
-    <h3>Selected Applicability</h3><dl>{Object.entries(content.applicability.facets).filter(([, value]) => value !== null).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value?.replaceAll('_', ' ')}</dd></div>)}</dl>
-    {content.applicability.conditions.length ? <ul>{content.applicability.conditions.map((condition, i) => <li key={i}>{condition}</li>)}</ul> : <p>No additional conditions.</p>}
-    <h3>Selected tags</h3><p>{content.tags.length ? content.tags.join(', ') : 'None'}</p>
-    <h3>Selected Bundle versions</h3>
-    {selection.bundles.length ? selection.bundles.map(bundle => <div key={`${bundle.reference.id}/${bundle.reference.version}`}><h4>{bundle.name} · {bundle.reference.version}</h4><p><code>{bundle.reference.id}</code></p><pre className="experience-content">{bundle.usage_contract.instructions}</pre><ul>{bundle.environment.map((requirement, i) => <li key={i}>{requirement.name}: {requirement.requirement}</li>)}</ul><dl>{Object.entries(bundle.compatibility).filter(([, value]) => value !== null).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value?.replaceAll('_', ' ')}</dd></div>)}</dl></div>) : <p>No pinned Bundle versions.</p>}
-    <details><summary>Evidence identities</summary><dl><dt>Experience</dt><dd><code>{report.experience_id}</code></dd><dt>Snapshot</dt><dd><code>{snapshot.id}</code></dd><dt>Exact content</dt><dd><code>{selection.content_id}</code></dd><dt>Statistics group</dt><dd><code>{report.statistics_group}</code></dd><dt>Selection source</dt><dd>{report.start.selection.source}</dd>{report.start.selection.trace_id && <><dt>Retrieval Trace</dt><dd><code>{report.start.selection.trace_id}</code></dd></>}</dl></details>
+    {error && <p role="alert" className="error">{error}</p>}
+    {experience && <p className="scope">
+      {title} {group && '· Selected revision'}
+      {group && <a href={`${workspaceUrl(workspace)}&view=reports&experience_id=${encodeURIComponent(experience)}`}>All revisions</a>}
+      <a href={`${workspaceUrl(workspace)}&view=reports`}>All experiences</a>
+    </p>}
+    {live && <div className="report-controls">
+      <div className="outcome-filters" role="group" aria-label="Reported outcomes">
+        {(['usage', ...outcomes] as const).map(key => {
+          const status = key === 'usage' ? '' : key;
+          return <button key={key} aria-pressed={query.status === status}
+            onClick={() => navigate({ status })}>{status || 'All'} <strong>{live.totals[key]}</strong></button>;
+        })}
+      </div>
+      <button className="live-toggle" aria-label={cursor === undefined ? 'Pause live updates' : 'Follow latest activity'}
+        onClick={() => {
+          if (cursor === undefined) pause();
+          else { setCursor(undefined); navigate({}); }
+        }}>{cursor === undefined ? '● Live' : 'Resume live'}</button>
+    </div>}
+    {query.agent && <button className="agent-filter" onClick={() => navigate({ agent: '' })}>{query.agent} ×</button>}
+    {!page && !error && <p>Loading AI usage…</p>}
+    {live && page && <div className="experience-split">
+      <div className="experience-list">
+        <div className="list-heading" role="status">
+          {page.total} {page.total === 1 ? 'report' : 'reports'}
+          {cursor !== undefined && ` · Paused · ${live.new_activity} new ${live.new_activity === 1 ? 'activity' : 'activities'}`}
+        </div>
+        <div className="records" role="region" aria-label="Agent Reports" ref={list}
+          onScroll={event => { if (event.currentTarget.scrollTop > 0) pause(); }}>
+          {!page.total && <p className="empty">No reports in this view</p>}
+          {page.items.map(row => <button key={row.id} className="item-title" aria-pressed={id === row.id}
+            onClick={() => { pause(); setSelected(row.id); showDetails(inspector.current); }}>
+            <span className="row-title">{live.titles[row.snapshot_id]}<span className="badge" data-state={row.status}>{row.status}</span></span>
+            <span className="report-reason">{row.start.reason}</span>
+            <span className="tags">{row.start.agent} · {row.start.task} · <SystemTime value={row.started_at} /></span>
+          </button>)}
+        </div>
+        <Pagination offset={query.offset} label="Agent Report pages" page={page} navigate={offset => { pause(); navigate({ offset }); }} />
+      </div>
+      {id && <aside ref={inspector} className="inspector" aria-label="Agent Report details" tabIndex={0}
+        onScroll={event => { if (event.currentTarget.scrollTop > 0) pause(); }}>
+        <BackToList />
+        {detailError ? <p role="alert" className="error">{detailError}</p> :
+          detail?.report.id === id ? <ReportEvidence key={id} detail={detail} filterAgent={agent => navigate({ agent })} /> : <p>Loading report…</p>}
+      </aside>}
+    </div>}
   </>;
 }

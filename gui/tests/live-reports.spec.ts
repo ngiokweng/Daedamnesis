@@ -12,7 +12,7 @@ test('independent CLI activity is live until reading history, then follows only 
   start(26);
   await expect(page.getByRole('status')).toContainText('27 reports', { timeout: 3000 });
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
-  const oldest = page.getByRole('button', { name: /Live application 0 ·/ });
+  const oldest = page.getByRole('button', { name: /Live application 0 / });
   await oldest.click();
   const detail = page.getByRole('complementary', { name: 'Agent Report details' });
   await expect(detail.getByRole('heading', { name: 'Live import evidence' })).toBeVisible();
@@ -22,7 +22,7 @@ test('independent CLI activity is live until reading history, then follows only 
   await other.goto(`${host.url}workspace?workspace=beta&view=reports`);
   start(27);
   await expect(page.getByRole('status')).toContainText('1 new activity', { timeout: 3000 });
-  await expect(page.getByRole('status')).toContainText('26–27 shown');
+  await expect(page.getByRole('navigation', {name: 'Agent Report pages'})).toContainText('26–27');
   await expect(oldest).toHaveAttribute('aria-pressed', 'true');
   expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
   await expect(other.getByRole('status')).toContainText('0 reports');
@@ -32,24 +32,21 @@ test('independent CLI activity is live until reading history, then follows only 
     expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
   }
   await page.getByRole('button', { name: 'Previous page', exact: true }).click();
-  await expect(page.getByRole('button', { name: /Live application 26 ·/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Live application 27 ·/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Live application 26 / })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Live application 27 / })).toHaveCount(0);
   await expect(page.getByRole('status')).toContainText('1 new activity');
-  await page.getByLabel('Agent identity', { exact: true }).fill('agent-live');
-  await page.getByLabel('Task identity', { exact: true }).fill('task-live');
-  await page.getByLabel('Session identity', { exact: true }).fill('session-live');
-  await page.getByLabel('Report status', { exact: true }).selectOption('pending');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await detail.getByRole('button', {name: 'agent-live'}).click();
+  await page.getByRole('button', { name: /^pending \d/i }).click();
   await expect(page.getByRole('status')).toContainText('1 new activity');
   await expect(detail.getByRole('heading', { name: 'Live import evidence' })).toBeVisible();
   start(28, { agent: 'unrelated' });
   start(29);
   await expect(page.getByRole('status')).toContainText('2 new activities', { timeout: 3000 });
-  expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
+  await expect(page.getByRole('button', { name: /unrelated/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'Follow latest activity', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('29 reports');
   await expect(detail.getByText('Live application 29', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Live application 29 ·/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /Live application 29 / })).toHaveAttribute('aria-pressed', 'true');
   expect(await detail.evaluate(element => element.scrollTop)).toBe(0);
 });
 
@@ -65,45 +62,40 @@ test('completion activity crosses status filters without replacing the report be
     if (index === 25) newest = report;
   }
   await page.goto(`${host.url}workspace?workspace=alpha&view=reports&experience_id=${experience.id}`);
-  await expect(page.getByLabel('Experience identity')).toHaveValue(experience.id);
-  await page.getByLabel('Report status').selectOption('pending');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  expect(new URL(page.url()).searchParams.get('experience_id')).toBe(experience.id);
+  await page.getByRole('button', { name: /^pending \d/i }).click();
   await expect(page.getByRole('status')).toContainText('26 reports');
   await page.getByRole('button', { name: 'Next page', exact: true }).click();
-  await page.getByRole('button', { name: /Completion application 0 ·/ }).click();
+  await page.getByRole('button', { name: /Completion application 0 / }).click();
   const detail = page.getByRole('complementary', { name: 'Agent Report details' });
-  await expect(detail.getByText('Pending', { exact: true })).toBeVisible();
+  await expect(detail.getByText('pending', { exact: true })).toBeVisible();
   await detail.evaluate(element => { element.scrollTop = 500; });
   const scroll = await detail.evaluate(element => element.scrollTop);
   const finish = { request_id: 'external-completion', report_id: oldest.id, outcome: 'success' };
   host.cliInput(['--workspace', path, 'report', 'complete'], finish);
   host.cliInput(['--workspace', path, 'report', 'complete'], finish);
   await expect(page.getByRole('status')).toContainText('1 new activity', { timeout: 3000 });
-  await expect(page.getByRole('status')).toContainText('26–26 shown');
-  await expect(detail.getByText('Pending', { exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', {name: 'Agent Report pages'})).toContainText('26–26');
+  await expect(detail.getByText('pending', { exact: true })).toBeVisible();
   expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
-  await page.getByLabel('Report status').selectOption('success');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.getByRole('button', { name: /^success \d/i }).click();
   await expect(page.getByRole('status')).toContainText('0 reports');
   await expect(page.getByRole('status')).toContainText('1 new activity');
-  await expect(detail.getByText('Pending', { exact: true })).toBeVisible();
+  await expect(detail).toHaveCount(0);
   await page.getByRole('button', { name: /Graphite/ }).click();
-  expect(await detail.evaluate(element => element.scrollTop)).toBe(scroll);
   await page.getByRole('button', { name: 'Follow latest activity', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('1 report');
-  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('success');
-  await expect(page.getByRole('button', { name: /Completion application 0 ·/ })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByLabel('Report status').selectOption('pending');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await expect(detail.locator('.badge')).toContainText('success');
+  await expect(page.getByRole('button', { name: /Completion application 0 / })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^pending \d/i }).click();
   await expect(page.getByRole('status')).toContainText('25 reports');
   await expect(detail.getByText('Completion application 25', { exact: true })).toBeVisible();
-  await page.getByLabel('Report status').selectOption('');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.getByRole('button', { name: /^All \d/i }).click();
   await expect(detail.getByText('Completion application 0', { exact: true })).toBeVisible();
   host.cliInput(['--workspace', path, 'report', 'complete'], { request_id: 'newest-completion', report_id: newest.id, outcome: 'inconclusive' });
   await expect(detail.getByText('Completion application 25', { exact: true })).toBeVisible({ timeout: 3000 });
-  await expect(detail.getByRole('region', { name: 'Original completion' })).toContainText('inconclusive');
-  await expect(page.getByRole('button', { name: /Completion application 25 ·/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(detail.locator('.badge')).toContainText('inconclusive');
+  await expect(page.getByRole('button', { name: /Completion application 25 / })).toHaveAttribute('aria-pressed', 'true');
 });
 
 
@@ -129,7 +121,7 @@ test('pause waits for a real initial baseline and freezes rows while independent
   await page.goto(`${host.url}workspace?workspace=alpha&view=reports`);
   await responseCaptured;
   try {
-    await expect(page.getByRole('button', { name: 'Pause live updates', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Pause live updates', exact: true })).toHaveCount(0);
     await expect(page.getByText('Reading history; position preserved', { exact: true })).toHaveCount(0);
   } finally { release(); }
   const pause = page.getByRole('button', { name: 'Pause live updates', exact: true });
@@ -137,14 +129,14 @@ test('pause waits for a real initial baseline and freezes rows while independent
   await pause.click();
   await expect(page.getByRole('status')).toContainText('26 reports');
   await expect(page.getByRole('status')).toContainText('0 new activities');
-  const table = page.getByRole('region', { name: 'Agent Reports table' });
+  const table = page.getByRole('region', { name: 'Agent Reports' });
   await table.evaluate(element => { element.scrollTop = 120; });
   const position = await table.evaluate(element => element.scrollTop);
-  const rows = await table.locator('tbody').innerText();
+  const rows = await table.innerText();
   start(26);
   await expect(page.getByRole('status')).toContainText('1 new activity', { timeout: 3000 });
   await expect(page.getByRole('status')).toContainText('26 reports');
-  expect(await table.locator('tbody').innerText()).toBe(rows);
+  expect(await table.innerText()).toBe(rows);
   expect(await table.evaluate(element => element.scrollTop)).toBe(position);
   await page.getByRole('button', { name: 'Follow latest activity', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('27 reports');

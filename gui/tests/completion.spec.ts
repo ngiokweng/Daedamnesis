@@ -11,31 +11,25 @@ test('completed applications expose lifetime totals and original report evidence
     if (outcome !== 'pending') command(['report', 'complete'], { request_id: `complete/${outcome}`, report_id: report.id, outcome });
   }
   await page.goto(`${host.url}workspace?workspace=alpha`);
-  const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Completion evidence', exact: true }) });
-  await expect(row).toContainText('Usage 4');
-  await expect(row).toContainText('Success 1');
-  await expect(row).toContainText('Failure 0');
-  await expect(row).toContainText('Pending 1');
-  await expect(row).toContainText('Cancelled 1');
-  await expect(row).toContainText('Inconclusive 1');
-  await page.getByRole('button', { name: 'Completion evidence', exact: true }).click();
-  const totals = page.getByRole('region', { name: 'Lifetime Agent Report totals' });
-  await expect(totals.locator('div').filter({ hasText: /^Usage4$/ })).toBeVisible();
+  const row = page.getByRole('button', {name: 'Completion evidence'});
+  await expect(row).toContainText('4 AI uses');
+  const totals = page.getByRole('region', { name: 'AI usage' });
   for (const name of [/Graphite/, /Ink/]) {
     await page.getByRole('button', { name }).click();
-    await expect(totals.locator('div').filter({ hasText: /^Success1$/ })).toBeVisible();
+    for (const status of ['success', 'cancelled', 'inconclusive', 'pending']) {
+      await expect(totals).toContainText(`1 ${status}`);
+    }
   }
-  await totals.getByRole('link', { name: 'View Agent Reports for Completion evidence' }).click();
-  await expect(page.getByLabel('Experience identity', { exact: true })).toHaveValue(experience.id);
+  await totals.getByRole('link', { name: 'All uses (4)' }).click();
+  expect(new URL(page.url()).searchParams.get('experience_id')).toBe(experience.id);
   await expect(page.getByRole('status')).toContainText('4 reports');
-  await page.getByLabel('Report status', { exact: true }).selectOption('success');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.getByRole('button', { name: /success 1/i }).click();
   await expect(page.getByRole('status')).toContainText('1 report');
+  await expect(page.getByRole('button', { name: 'Failure 0' })).toBeVisible();
   await page.getByRole('button', { name: /Inspect imports for success/ }).click();
   const detail = page.getByRole('complementary', { name: 'Agent Report details' });
-  await expect(detail.getByText('Success', { exact: true })).toBeVisible();
   await expect(detail.getByText('success', { exact: true })).toBeVisible();
-  await expect(detail.getByText('Ended', { exact: true })).toBeVisible();
+  await expect(detail.getByText(/Ended/)).toBeVisible();
   await expect(detail.locator('time')).toHaveCount(2);
   await expect(detail.getByText('Inspect the original imports.', { exact: true })).toBeVisible();
 });

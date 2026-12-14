@@ -1,3 +1,5 @@
+import type { BundleVersion } from './bundles';
+import type { Experience, ReportMetrics } from './experiences';
 import type { FeedbackDiagnostics } from './review';
 
 export type ReportStatus = 'pending' | 'success' | 'failure' | 'cancelled' | 'inconclusive';
@@ -10,14 +12,14 @@ export type AgentReport = {
   start: { reason: string; agent: string; task: string; session: string; selection: { source: string; trace_id?: string } };
 };
 export type ReportPage = { items: AgentReport[]; total: number; offset: number; page_size: number; activity_cursor: number };
-export type ReportLivePage = { page: ReportPage; activity_cursor: number; new_activity: number; latest_report_id: string | null };
+export type ReportLivePage = { page: ReportPage; totals: ReportMetrics; titles: Record<string, string>; activity_cursor: number; new_activity: number; latest_report_id: string | null };
 export type ReportDetail = {
   report: AgentReport;
   linked_feedback: FeedbackDiagnostics[];
   snapshot: { id: string; selection: {
     content_id: string;
-    experience: { experience_id: string; title: string; content: string; applicability: { facets: Record<string, string | null>; conditions: string[] }; tags: string[]; bundle_references: { id: string; version: string }[] };
-    bundles: { reference: { id: string; version: string }; name: string; usage_contract: { instructions: string }; environment: { name: string; requirement: string }[]; compatibility: Record<string, string | null> }[];
+    experience: Pick<Experience, 'title' | 'content' | 'applicability' | 'tags' | 'bundle_references'> & { experience_id: string };
+    bundles: BundleVersion[];
   } };
 };
 

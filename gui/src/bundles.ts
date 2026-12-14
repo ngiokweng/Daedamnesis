@@ -11,8 +11,3 @@ export type BundleVersion = {
 export function bundlesUrl(workspace: string): string {
   return `/api/workspaces/${encodeURIComponent(workspace)}/bundles`;
 }
-
-/** Keeps case-sensitive exact version identities distinct in selection controls. */
-export function pinKey(reference: BundleReference): string {
-  return `${reference.id}/${reference.version}`;
-}
